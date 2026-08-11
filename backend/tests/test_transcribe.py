@@ -1,4 +1,4 @@
-from transcribe import resegment
+from app.services.transcription import resegment
 
 
 def word(text, start, end, speaker=None):

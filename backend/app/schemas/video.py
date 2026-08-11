@@ -33,7 +33,8 @@ class VideoMetadata(BaseModel):
     subscribers: int | None = None
     views: int | None = None
     uploaded_at: date | None = None
-    duration_ms: int
+    # Live streams and some extractions report no duration.
+    duration_ms: int | None = None
     thumbnail: str | None = None
     detected_source_lang: str | None = None
     audio_streams: list[AudioStream] = Field(default_factory=list)

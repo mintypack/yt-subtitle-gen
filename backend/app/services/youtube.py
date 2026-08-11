@@ -1,10 +1,15 @@
 """
-yt-dlp wrapper for YouTube video metadata and audio streams.
+yt-dlp wrapper: video metadata, audio download and existing YouTube captions.
 """
 
+import re
 from datetime import date, datetime
+from pathlib import Path
+
+import httpx
 
 from app.schemas.video import AudioStream, CaptionTrack, VideoMetadata
+from app.services.subtitles import Segment
 
 
 class InvalidURLError(Exception):
@@ -15,18 +20,67 @@ class VideoUnavailableError(Exception):
     """Video is private, removed, or otherwise inaccessible (-> 403)."""
 
 
+# youtube.com/watch?v=ID, youtu.be/ID, /shorts/ID, /embed/ID, /live/ID
+_VIDEO_ID = r"(?P<id>[\w-]{11})"
+_URL_PATTERNS = (
+    re.compile(rf"youtube\.com/watch\?(?:.*&)?v={_VIDEO_ID}"),
+    re.compile(rf"youtu\.be/{_VIDEO_ID}"),
+    re.compile(rf"youtube\.com/(?:shorts|embed|live|v)/{_VIDEO_ID}"),
+)
+
+# yt-dlp phrases that mean the link itself is wrong rather than the video gone.
+_INVALID_URL_HINTS = ("unsupported url", "is not a valid url", "not a valid url")
+_UNAVAILABLE_HINTS = (
+    "private video",
+    "video unavailable",
+    "has been removed",
+    "sign in to confirm your age",
+    "members-only",
+    "this video is not available",
+    "account associated with this video has been terminated",
+)
+
+# yt-dlp lists every language as an auto translation of the real ASR track.
+# Those urls carry a tlang parameter and are dropped.
+_TRANSLATED = "tlang="
+
+# Not a subtitle track even though yt-dlp files it under subtitles.
+_NOT_A_CAPTION = {"live_chat"}
+
+
+def video_id_from_url(url: str) -> str | None:
+    """Pull the 11 character video id out of a YouTube link, or None."""
+    for pattern in _URL_PATTERNS:
+        match = pattern.search(url or "")
+        if match:
+            return match.group("id")
+    return None
+
+
 def inspect(url: str) -> VideoMetadata:
     """Probe a YouTube URL for metadata, audio streams and caption tracks.
 
-    Does not download media. Raises InvalidURLError / VideoUnavailableError
-    for the route to translate into HTTP errors.
+    Does not download media. The caller adds cached_job from the database.
+
+    Args:
+        url: A YouTube watch, shorts, embed, live or youtu.be link.
+
+    Returns:
+        The video metadata with cached_job left as None.
+
+    Raises:
+        InvalidURLError: The link is not a recognised YouTube video link.
+        VideoUnavailableError: The video is private, removed or age gated.
     """
+    if video_id_from_url(url) is None:
+        raise InvalidURLError("That does not look like a valid YouTube link.")
+
     info = _extract_info(url)
 
     return VideoMetadata(
         video_id=info["id"],
         url=url,
-        title=info["title"],
+        title=info.get("title") or info["id"],
         channel=info.get("channel"),
         subscribers=info.get("channel_follower_count"),
         views=info.get("view_count"),
@@ -34,41 +88,210 @@ def inspect(url: str) -> VideoMetadata:
         duration_ms=_seconds_to_ms(info.get("duration")),
         thumbnail=info.get("thumbnail"),
         detected_source_lang=info.get("language"),
-        # audio_streams=_parse_audio_streams(info.get("formats", [])),
-        # caption_tracks=_parse_caption_tracks(info),
-        cached_job=None,  # dedup lookup added once the DB exists
+        audio_streams=_parse_audio_streams(info),
+        caption_tracks=_parse_caption_tracks(info),
+        cached_job=None,
     )
 
 
-def _extract_info(url: str) -> dict:
-    """Extract metadata from a YouTube URL."""
+def download_audio(url: str, dest_dir: Path, audio_stream_id: str | None = None) -> Path:
+    """Download one audio stream and return the file it landed in.
 
+    Args:
+        url: The video link.
+        dest_dir: Directory to write into. Created if missing.
+        audio_stream_id: An id from inspect(), e.g. "es-dub". None picks the
+            best available audio regardless of language.
+
+    Returns:
+        Path to the downloaded m4a file.
+
+    Raises:
+        VideoUnavailableError: The video cannot be downloaded.
+    """
     from yt_dlp import YoutubeDL
 
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    opts = {
+        **_BASE_OPTS,
+        "format": _audio_format_selector(audio_stream_id),
+        "outtmpl": str(dest_dir / "%(id)s.%(ext)s"),
+        "postprocessors": [
+            {"key": "FFmpegExtractAudio", "preferredcodec": "m4a", "preferredquality": "0"}
+        ],
+    }
+    with YoutubeDL(opts) as ytdl:
+        info = _guard(lambda: ytdl.extract_info(url, download=True))
+
+    path = dest_dir / f"{info['id']}.m4a"
+    if not path.exists():
+        raise VideoUnavailableError(f"Audio download produced no file for {info['id']}.")
+    return path
+
+
+def fetch_captions(url: str, lang: str, kind: str = "manual") -> list[Segment]:
+    """Download an existing YouTube caption track as timed segments.
+
+    Args:
+        url: The video link.
+        lang: Language code from inspect()'s caption_tracks.
+        kind: "manual" for uploaded captions, "auto" for the ASR track.
+
+    Returns:
+        The caption lines as Segments.
+
+    Raises:
+        VideoUnavailableError: The requested track is not published.
+    """
+    info = _extract_info(url)
+    pool = info.get("subtitles" if kind == "manual" else "automatic_captions") or {}
+    entry = _pick_json3(pool, lang)
+    if entry is None:
+        raise VideoUnavailableError(f"No {kind} captions in {lang} for this video.")
+
+    response = httpx.get(entry["url"], timeout=30.0, follow_redirects=True)
+    response.raise_for_status()
+    return _parse_json3(response.json())
+
+
+_BASE_OPTS = {
+    "quiet": True,
+    "no_warnings": True,
+    "noprogress": True,
+    # YouTube needs a JS runtime to solve the player challenge.
+    "js_runtimes": {"node": {}},
+}
+
+
+def _extract_info(url: str) -> dict:
+    """Run yt-dlp metadata extraction, translating its errors into ours."""
+    from yt_dlp import YoutubeDL
+
+    with YoutubeDL({**_BASE_OPTS, "skip_download": True}) as ytdl:
+        return _guard(lambda: ytdl.extract_info(url, download=False))
+
+
+def _guard(call):
+    """Run a yt-dlp call and re-raise its failures as domain errors."""
     try:
-        with YoutubeDL({"quiet": True, "skip_download": True}) as ytdl:
-            return ytdl.extract_info(url, download=False)
-    except Exception as e:
-        print(f"Error extracting info from {url}: {e}")
+        info = call()
+    except Exception as exc:
+        raise _error_for(str(exc))(str(exc)) from exc
+    if info is None:
+        raise VideoUnavailableError("yt-dlp returned no information for this video.")
+    return info
 
 
+def _error_for(message: str) -> type[Exception]:
+    """Pick the exception type that matches a yt-dlp error message."""
+    lowered = message.lower()
+    if any(hint in lowered for hint in _INVALID_URL_HINTS):
+        return InvalidURLError
+    if any(hint in lowered for hint in _UNAVAILABLE_HINTS):
+        return VideoUnavailableError
+    return VideoUnavailableError
 
-def _parse_audio_streams(formats: list[dict]) -> list[AudioStream]:
-    """Pick audio-only formats, dedupe by language, flag the original track."""
-    # TODO: implement
-    #   keep formats where acodec != "none" and vcodec == "none"
-    #   group by `language`; mark original via format_note / language_preference
-    #   id = f"{lang}-{'orig' if original else 'dub'}"
-    raise NotImplementedError
+
+def _audio_format_selector(audio_stream_id: str | None) -> str:
+    """Build a yt-dlp format string for one audio stream id."""
+    if not audio_stream_id:
+        return "bestaudio/best"
+    lang = audio_stream_id.rsplit("-", 1)[0]
+    return f"bestaudio[language^={lang}]/bestaudio/best"
+
+
+def _parse_audio_streams(info: dict) -> list[AudioStream]:
+    """Pick audio-only formats, keep one per language, flag the original track.
+
+    Multi-language videos expose one audio format per dub. yt-dlp raises
+    language_preference or writes "original" in the note for the source audio;
+    when nothing is marked, the video's own language wins.
+    """
+    audio_only = [
+        f
+        for f in info.get("formats") or []
+        if f.get("acodec") not in (None, "none") and f.get("vcodec") in (None, "none")
+    ]
+    if not audio_only:
+        return []
+
+    by_lang: dict[str, dict] = {}
+    for f in audio_only:
+        lang = f.get("language") or info.get("language") or "und"
+        # Keep the highest bitrate format seen for a language.
+        best = by_lang.get(lang)
+        if best is None or (f.get("abr") or 0) > (best.get("abr") or 0):
+            by_lang[lang] = f
+
+    originals = {
+        lang
+        for lang, f in by_lang.items()
+        if (f.get("language_preference") or 0) >= 10
+        or "original" in (f.get("format_note") or "").lower()
+    }
+    if not originals:
+        fallback = info.get("language")
+        originals = {fallback} if fallback in by_lang else {next(iter(by_lang))}
+
+    return [
+        AudioStream(
+            id=f"{lang}-{'orig' if lang in originals else 'dub'}",
+            lang=lang,
+            original=lang in originals,
+        )
+        for lang in by_lang
+    ]
 
 
 def _parse_caption_tracks(info: dict) -> list[CaptionTrack]:
-    """Flatten manual subtitles and automatic captions into one list."""
-    # TODO: implement
-    #   info["subtitles"]          -> kind="manual"
-    #   info["automatic_captions"] -> kind="auto"
-    #   each is a dict keyed by lang code
-    raise NotImplementedError
+    """Flatten uploaded subtitles and the real ASR track into one list.
+
+    Auto translations are skipped, so a video reports at most its uploaded
+    languages plus the one language YouTube actually transcribed.
+    """
+    tracks: dict[str, CaptionTrack] = {}
+
+    # Manual first so an uploaded track wins over the auto one in that language.
+    for kind, key in (("manual", "subtitles"), ("auto", "automatic_captions")):
+        for raw_lang, entries in (info.get(key) or {}).items():
+            if raw_lang in _NOT_A_CAPTION or not entries:
+                continue
+            if _TRANSLATED in (entries[0].get("url") or ""):
+                continue
+            lang = _normalise_lang(raw_lang)
+            tracks.setdefault(lang, CaptionTrack(lang=lang, kind=kind))
+
+    return list(tracks.values())
+
+
+def _normalise_lang(raw: str) -> str:
+    """Drop yt-dlp's -orig suffix so en-orig and en are the same language."""
+    return raw[: -len("-orig")] if raw.endswith("-orig") else raw
+
+
+def _pick_json3(pool: dict, lang: str) -> dict | None:
+    """Find the json3 caption entry for a language, tolerating -orig keys."""
+    for key in (lang, f"{lang}-orig"):
+        entries = pool.get(key)
+        if not entries:
+            continue
+        for entry in entries:
+            if entry.get("ext") == "json3":
+                return entry
+    return None
+
+
+def _parse_json3(payload: dict) -> list[Segment]:
+    """Turn YouTube's json3 caption payload into timed segments."""
+    segments: list[Segment] = []
+    for event in payload.get("events") or []:
+        text = "".join(seg.get("utf8", "") for seg in event.get("segs") or []).strip()
+        if not text:
+            continue
+        start_ms = event.get("tStartMs") or 0
+        duration_ms = event.get("dDurationMs") or 0
+        segments.append(Segment(start_ms / 1000, (start_ms + duration_ms) / 1000, text))
+    return segments
 
 
 def _parse_upload_date(raw: str | None) -> date | None:

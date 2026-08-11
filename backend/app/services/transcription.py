@@ -1,33 +1,49 @@
 """
 Transcribe audio and align words
 """
+import ctypes
 import importlib.util
 import os
 import sys
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 
-from subtitles import Segment, write_srt
+from app.services.subtitles import Segment, write_srt
+
+# cuBLAS must be loaded before cuDNN because cuDNN links against it.
+_CUDA_PACKAGES = ("nvidia.cublas", "nvidia.cudnn")
 
 
-def _ensure_cuda_libs() -> None:
-    """Make pip-installed cuBLAS/cuDNN discoverable, re-execing if needed.
+@cache
+def preload_cuda_libs() -> list[str]:
+    """Load the pip-installed cuBLAS and cuDNN shared objects into this process.
 
-    CTranslate2 (the ASR backend) needs libcublas/libcudnn at runtime, but the
-    dynamic loader only reads LD_LIBRARY_PATH at process startup. If the nvidia
-    lib dirs are not already on the path, add them and re-exec this process once.
+    CTranslate2 (the ASR backend) needs these at runtime but they are not on the
+    loader search path. The loader only reads LD_LIBRARY_PATH at process start,
+    so setting it here would do nothing and re-execing would kill the server.
+    Opening the libraries with RTLD_GLOBAL makes their symbols available to any
+    library loaded later, which is what CTranslate2 needs.
+
+    Returns:
+        Paths of the shared objects that were loaded, in load order.
     """
-    lib_dirs = []
-    for pkg in ("nvidia.cublas", "nvidia.cudnn"):
+    loaded: list[str] = []
+    for pkg in _CUDA_PACKAGES:
         spec = importlib.util.find_spec(pkg)
-        if spec and spec.submodule_search_locations:
-            lib_dirs.append(os.path.join(spec.submodule_search_locations[0], "lib"))
-
-    current = os.environ.get("LD_LIBRARY_PATH", "").split(":")
-    if not lib_dirs or all(d in current for d in lib_dirs):
-        return
-
-    os.environ["LD_LIBRARY_PATH"] = ":".join(lib_dirs + [p for p in current if p])
-    os.execv(sys.executable, [sys.executable, *sys.argv])
+        if not spec or not spec.submodule_search_locations:
+            continue
+        lib_dir = Path(spec.submodule_search_locations[0]) / "lib"
+        if not lib_dir.is_dir():
+            continue
+        for so in sorted(lib_dir.glob("*.so*")):
+            try:
+                ctypes.CDLL(str(so), mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                # Some stubs in these wheels are not loadable on their own.
+                continue
+            loaded.append(str(so))
+    return loaded
 
 
 # Languages written without spaces between words
@@ -124,7 +140,9 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
                language: str | None = None,
                min_speakers: int | None = None,
                max_speakers: int | None = None,
-               isolate_vocals: bool = False) -> tuple[list[Segment], str]:
+               isolate_vocals: bool = False,
+               word_alignment: bool = True,
+               on_step: "Callable[[str], None] | None" = None) -> tuple[list[Segment], str]:
     """Transcribe audio into word-timed, optionally speaker-labelled Segments.
 
     Runs WhisperX: faster-whisper ASR, wav2vec2 forced alignment
@@ -142,6 +160,10 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
         max_speakers: Upper bound on speaker count, or None for no limit.
         isolate_vocals: Whether to run Demucs vocal isolation before ASR. Helps
             on music- or noise-heavy audio; leave off for clean speech to save time.
+        word_alignment: Whether to run forced alignment for word-level timings.
+            Turning it off keeps the coarse Whisper segments.
+        on_step: Called with the name of each stage as it starts, so a caller
+            can report progress.
 
     Returns:
         A tuple (segments, language). segments is a list of Segment objects with
@@ -151,10 +173,13 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
     Raises:
         SystemExit: If diarize is True but HF_TOKEN is not set.
     """
+    if device == "cuda":
+        preload_cuda_libs()
+
     import whisperx
 
     if isolate_vocals:
-        from separate import isolate_vocals as run_demucs
+        from app.services.separate import isolate_vocals as run_demucs
 
         print("Isolating vocals with Demucs")
         vocals_path = run_demucs(audio_path, device=device)
@@ -166,6 +191,8 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
         audio = whisperx.load_audio(str(audio_path))
 
     # ASR
+    if on_step:
+        on_step("transcribe")
     if language:
         print(f"Using language {language} for transcription")
         model = whisperx.load_model(model_size, device, compute_type=compute_type, language=language)
@@ -175,9 +202,12 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
     language = result["language"]
 
     # Word-level timestamps via forced alignment
-    align_model, metadata = whisperx.load_align_model(language_code=language, device=device)
-    result = whisperx.align(result["segments"], align_model, metadata, audio, device,
-                            return_char_alignments=False)
+    if word_alignment:
+        if on_step:
+            on_step("align")
+        align_model, metadata = whisperx.load_align_model(language_code=language, device=device)
+        result = whisperx.align(result["segments"], align_model, metadata, audio, device,
+                                return_char_alignments=False)
 
     # Speaker labels
     if diarize:
@@ -195,7 +225,7 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
 
 
 if __name__ == "__main__":
-    _ensure_cuda_libs()
+    preload_cuda_libs()
     from dotenv import load_dotenv
 
     load_dotenv()

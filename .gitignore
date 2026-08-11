@@ -19,3 +19,10 @@ node_modules
 
 # Secrets
 .env
+
+# Local data and scratch files
+backend/data/
+dump.json
+scratch-test.py
+*.part
+output/

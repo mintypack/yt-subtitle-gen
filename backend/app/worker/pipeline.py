@@ -1,0 +1,291 @@
+"""
+The generation run: fetch, transcribe, align, verify, translate, review, build.
+
+Runs on the event loop but pushes the blocking GPU and yt-dlp work into a
+thread so the HTTP layer keeps answering. Progress is written to the database
+and published on the event bus after every step.
+"""
+
+import asyncio
+import logging
+
+import httpx
+
+from app.config import settings
+from app.db import crud
+from app.db.session import SessionLocal
+from app.events import bus
+from app.services import llm, transcription, translation, youtube
+from app.services.llm import LLMError
+from app.services.subtitles import Segment
+from app.services.youtube import InvalidURLError, VideoUnavailableError
+from app.worker.queue import job_queue
+
+logger = logging.getLogger(__name__)
+
+
+class Cancelled(Exception):
+    """Raised at a step boundary when the job was asked to stop."""
+
+
+async def run_job(job_id: str) -> None:
+    """Run one job from start to finish, recording every state change."""
+    db = SessionLocal()
+    try:
+        job = crud.get_job(db, job_id)
+        if job is None:
+            logger.warning("Job %s vanished before it ran", job_id)
+            return
+
+        try:
+            await _generate(db, job)
+        except Cancelled:
+            crud.set_status(db, job, "canceled")
+            bus.publish(job.id, {"type": "canceled", "job_id": job.id})
+        except Exception as exc:
+            code, message = _classify(exc)
+            crud.set_error(db, job, code=code, message=message, detail=repr(exc), step=job.step)
+            logger.exception("Job %s failed during %s", job.id, job.step)
+            bus.publish(
+                job.id,
+                {
+                    "type": "failed",
+                    "job_id": job.id,
+                    "error": {"code": code, "message": message, "step": job.step},
+                },
+            )
+    finally:
+        db.close()
+
+
+async def _generate(db, job) -> None:
+    loop = asyncio.get_running_loop()
+    cfg = crud.get_settings(db)
+
+    _check_cancel(job.id)
+    crud.clear_error(db, job)
+    _set_step(db, job, "fetch", status="running")
+
+    source_lang = job.source_lang if job.source_lang != "auto" else None
+
+    # fetch and transcribe
+    if job.transcribe_mode == "whisper":
+        audio_path = await asyncio.to_thread(
+            youtube.download_audio, job.url, settings.audio_dir, job.audio_stream_id
+        )
+        _check_cancel(job.id)
+        segments, detected_lang = await asyncio.to_thread(
+            transcription.transcribe,
+            audio_path,
+            model_size=cfg.transcription.model,
+            device=cfg.transcription.device,
+            compute_type=cfg.transcription.compute_type,
+            diarize=cfg.transcription.diarize,
+            language=source_lang,
+            isolate_vocals=cfg.transcription.isolate_vocals,
+            word_alignment=cfg.transcription.word_alignment,
+            # The callback fires on the worker thread, so hop back to the loop
+            # before touching the session or the event bus.
+            on_step=lambda name: loop.call_soon_threadsafe(_set_step, db, job, name),
+        )
+    else:
+        lang, kind = _existing_track(job.url, source_lang)
+        segments = await asyncio.to_thread(youtube.fetch_captions, job.url, lang, kind)
+        detected_lang = lang
+
+    _check_cancel(job.id)
+    detected_lang = detected_lang or source_lang or "und"
+    texts = [s.text for s in segments]
+    client = llm.client_from_settings(cfg)
+
+    # verify
+    if texts and cfg.transcription.verify_with_api:
+        _set_step(db, job, "verify")
+        texts = await translation.proofread(
+            client,
+            cfg.transcription.verify_model,
+            texts,
+            language=detected_lang,
+            batch_size=cfg.translation.batch_size,
+            on_progress=lambda done, total: _set_progress(db, job, done, total),
+        )
+        _check_cancel(job.id)
+
+    # translate
+    translated = await _translate_step(db, job, cfg, client, segments, texts, detected_lang)
+    _check_cancel(job.id)
+
+    # review
+    if translated is not None and job.translate_mode == "llm" and cfg.translation.review_pass:
+        _set_step(db, job, "review")
+        translated = await translation.review(
+            client,
+            cfg.translation.review_model,
+            texts,
+            translated,
+            target_lang=job.target_lang,
+            batch_size=cfg.translation.batch_size,
+            on_progress=lambda done, total: _set_progress(db, job, done, total),
+        )
+        _check_cancel(job.id)
+
+    # build
+    _set_step(db, job, "build")
+    tracks, cues = _build_result(job, detected_lang, segments, texts, translated)
+    crud.replace_result(db, job, tracks, cues)
+    crud.set_progress(db, job, len(cues), len(cues))
+    crud.set_status(db, job, "done", step="build")
+    bus.publish(job.id, {"type": "done", "job_id": job.id})
+
+
+async def _translate_step(db, job, cfg, client, segments, texts, detected_lang) -> list[str] | None:
+    """Produce the target language lines, or None when there is nothing to do."""
+    if job.translate_mode == "existing":
+        _set_step(db, job, "translate")
+        lang, kind = _existing_track(job.url, job.target_lang)
+        other = await asyncio.to_thread(youtube.fetch_captions, job.url, lang, kind)
+        return _align_texts(segments, other)
+
+    if job.target_lang == detected_lang or not texts:
+        # Nothing to translate, the transcript is already in the target language.
+        return None
+
+    _set_step(db, job, "translate")
+    return await translation.translate(
+        client,
+        cfg.translation.model,
+        texts,
+        target_lang=job.target_lang,
+        source_lang=detected_lang,
+        temperature=cfg.translation.temperature,
+        batch_size=cfg.translation.batch_size,
+        on_progress=lambda done, total: _set_progress(db, job, done, total),
+    )
+
+
+def _existing_track(url: str, lang: str | None) -> tuple[str, str]:
+    """Pick which published caption track to reuse.
+
+    Args:
+        url: The video link.
+        lang: Wanted language code, or None to take whatever is published.
+
+    Returns:
+        The language code and kind ("manual" or "auto") of the chosen track.
+
+    Raises:
+        VideoUnavailableError: The video publishes no usable caption track.
+    """
+    meta = youtube.inspect(url)
+    tracks = meta.caption_tracks
+    if not tracks:
+        raise VideoUnavailableError("This video has no captions to reuse.")
+    if lang in (None, "auto"):
+        return tracks[0].lang, tracks[0].kind
+    for track in tracks:
+        if track.lang == lang:
+            return track.lang, track.kind
+    raise VideoUnavailableError(f"This video has no {lang} captions.")
+
+
+def _align_texts(base: list[Segment], other: list[Segment]) -> list[str]:
+    """Fit a second caption track onto the cue timeline of the first.
+
+    Two caption tracks for the same video rarely break lines at the same
+    moments. Each line of other is dropped onto the base cue it overlaps most,
+    and cues that nothing overlaps come back empty.
+
+    Args:
+        base: The cues that define the timeline.
+        other: The lines to place onto that timeline.
+
+    Returns:
+        One string per base cue, in the same order.
+    """
+    buckets: list[list[str]] = [[] for _ in base]
+    for line in other:
+        best_index = None
+        best_overlap = 0.0
+        for index, cue in enumerate(base):
+            overlap = min(cue.end, line.end) - max(cue.start, line.start)
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_index = index
+        if best_index is not None:
+            buckets[best_index].append(line.text)
+    return [" ".join(parts) for parts in buckets]
+
+
+def _build_result(job, source_lang: str, segments, texts, translated):
+    """Assemble the track list and the cue rows for one finished job."""
+    if job.transcribe_mode == "whisper":
+        source_track = _track(f"wh-{source_lang}", "Whisper", source_lang, "generated", "whisper")
+    else:
+        source_track = _track(f"yt-{source_lang}", "YouTube", source_lang, "existing", "youtube")
+
+    tracks = [source_track]
+    target_track = None
+    if translated is not None:
+        if job.translate_mode == "llm":
+            target_track = _track(
+                f"llm-{job.target_lang}", "LLM", job.target_lang, "generated", "llm"
+            )
+        else:
+            target_track = _track(
+                f"yt-{job.target_lang}", "YouTube", job.target_lang, "existing", "youtube"
+            )
+        tracks.append(target_track)
+
+    cues = []
+    for index, segment in enumerate(segments):
+        text = {source_track["id"]: texts[index]}
+        if target_track is not None:
+            text[target_track["id"]] = translated[index]
+        cues.append(
+            {
+                "index": index + 1,
+                "start_ms": int(segment.start * 1000),
+                "end_ms": int(segment.end * 1000),
+                "text": text,
+            }
+        )
+    return tracks, cues
+
+
+def _track(track_id: str, label: str, lang: str, kind: str, source: str) -> dict:
+    return {"id": track_id, "label": label, "lang": lang, "kind": kind, "source": source}
+
+
+def _classify(exc: Exception) -> tuple[str, str]:
+    """Map an exception onto the error codes the UI switches on."""
+    if isinstance(exc, InvalidURLError):
+        return "url", str(exc)
+    if isinstance(exc, VideoUnavailableError):
+        return "private", str(exc)
+    if isinstance(exc, LLMError):
+        return "translate", str(exc)
+    if isinstance(exc, httpx.HTTPError):
+        return "network", str(exc)
+    return "transcribe", str(exc)
+
+
+def _check_cancel(job_id: str) -> None:
+    if job_queue.is_cancelled(job_id):
+        raise Cancelled
+
+
+def _set_step(db, job, step: str, status: str | None = None) -> None:
+    """Record the current step and tell anyone watching."""
+    if status:
+        crud.set_status(db, job, status, step=step)
+    else:
+        crud.set_step(db, job, step)
+    bus.publish(job.id, {"type": "step", "job_id": job.id, "step": step, "status": job.status})
+
+
+def _set_progress(db, job, done: int, total: int) -> None:
+    crud.set_progress(db, job, done, total)
+    bus.publish(
+        job.id,
+        {"type": "progress", "job_id": job.id, "step": job.step, "done": done, "total": total},
+    )

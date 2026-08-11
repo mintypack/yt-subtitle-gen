@@ -63,7 +63,7 @@ class SettingsOut(BaseModel):
     defaults: DefaultsSettings = Field(default_factory=DefaultsSettings)
 
 
-class TestConnectionResult(BaseModel):
+class ConnectionTestResult(BaseModel):
     ok: bool
     message: str | None = None
 

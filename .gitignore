@@ -26,3 +26,6 @@ dump.json
 scratch-test.py
 *.part
 output/
+
+# Design notes, kept local
+docs/

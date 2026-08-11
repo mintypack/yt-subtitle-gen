@@ -18,3 +18,18 @@ def test_preload_cuda_libs_does_not_restart_the_process(monkeypatch):
     transcription.preload_cuda_libs()
 
     assert calls == []
+
+
+def test_preload_cuda_libs_leaves_nvblas_alone():
+    # NVBLAS intercepts CPU BLAS calls and routes them to the GPU. Loading it
+    # globally makes numpy and torch fail with cublasXtSgemm errors.
+    names = [path.rsplit("/", 1)[-1] for path in transcription.preload_cuda_libs()]
+
+    assert not any(name.startswith("libnvblas") for name in names)
+
+
+def test_preload_cuda_libs_loads_cublas_and_cudnn():
+    names = [path.rsplit("/", 1)[-1] for path in transcription.preload_cuda_libs()]
+
+    assert any(name.startswith("libcublas.") for name in names)
+    assert any(name.startswith("libcudnn.") for name in names)

@@ -1,29 +1,45 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import videos
+from app.api import jobs, meta, settings as settings_api, videos
+from app.api.errors import install_handlers
+from app.config import settings
+from app.db.session import init_db
+from app.worker import pipeline
+from app.worker.queue import job_queue
 
-app = FastAPI()
 
-app.title = "Transcribe things"
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Create the tables and run the job worker for as long as the app lives."""
+    init_db()
+    settings.make_dirs()
+    job_queue.runner = pipeline.run_job
+    job_queue.start()
+    yield
+    await job_queue.stop()
 
-# CORS stuff
-origins = [
-    "http://localhost:5173",
-]
+
+app = FastAPI(title="Transcribe things", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=[settings.frontend_origin],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+install_handlers(app)
+
 app.include_router(videos.router, prefix="/api")
+app.include_router(jobs.router, prefix="/api")
+app.include_router(settings_api.router, prefix="/api")
+app.include_router(meta.router, prefix="/api")
 
 
-@app.get("/")
-def root():
-    return {"message": "Hello, World!"}
-
+@app.get("/api/health")
+def health() -> dict:
+    return {"ok": True}

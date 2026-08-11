@@ -14,6 +14,11 @@ from app.services.subtitles import Segment, write_srt
 # cuBLAS must be loaded before cuDNN because cuDNN links against it.
 _CUDA_PACKAGES = ("nvidia.cublas", "nvidia.cudnn")
 
+# Only what CTranslate2 asks for. The cublas wheel also ships libnvblas, which
+# intercepts CPU BLAS calls and routes them to the GPU; loading it globally
+# breaks numpy and torch with cublasXtSgemm errors.
+_CUDA_LIB_PREFIXES = ("libcublas", "libcudnn")
+
 
 @cache
 def preload_cuda_libs() -> list[str]:
@@ -37,6 +42,8 @@ def preload_cuda_libs() -> list[str]:
         if not lib_dir.is_dir():
             continue
         for so in sorted(lib_dir.glob("*.so*")):
+            if not so.name.startswith(_CUDA_LIB_PREFIXES):
+                continue
             try:
                 ctypes.CDLL(str(so), mode=ctypes.RTLD_GLOBAL)
             except OSError:

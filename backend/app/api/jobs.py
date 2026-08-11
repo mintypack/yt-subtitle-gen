@@ -1,0 +1,192 @@
+import json
+import re
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query, Response
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+
+from app.api.errors import ApiError
+from app.db import crud
+from app.db.session import get_db
+from app.events import bus
+from app.schemas.job import (
+    CueEdit,
+    CueOut,
+    JobCreate,
+    JobOut,
+    JobPage,
+    to_job_out,
+    to_job_summary,
+)
+from app.services import youtube  # noqa: F401  (patched in tests through this name)
+from app.services.subtitles import Segment, render
+from app.worker.queue import job_queue
+
+router = APIRouter(prefix="/jobs", tags=["jobs"])
+
+TERMINAL = {"done", "failed", "canceled"}
+
+MEDIA_TYPES = {
+    "srt": "application/x-subrip; charset=utf-8",
+    "vtt": "text/vtt; charset=utf-8",
+    "txt": "text/plain; charset=utf-8",
+}
+
+
+@router.post("", response_model=JobOut, status_code=201)
+def create_job(body: JobCreate, db: Session = Depends(get_db)) -> JobOut:
+    """Inspect the video, store the plan and hand the job to the worker."""
+    from app.api.videos import inspect_or_raise
+
+    meta = inspect_or_raise(body.url)
+    job = crud.create_job(db, meta, body)
+    job_queue.enqueue(job.id)
+    return to_job_out(job)
+
+
+@router.get("", response_model=JobPage)
+def list_jobs(
+    status: str | None = None,
+    lang: str | None = None,
+    q: str | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+) -> JobPage:
+    """History page. Summaries only, so the list stays light."""
+    items, total = crud.list_jobs(db, status=status, lang=lang, q=q, page=page, page_size=page_size)
+    return JobPage(
+        items=[to_job_summary(job) for job in items],
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+@router.get("/{job_id}", response_model=JobOut)
+def get_job(job_id: str, db: Session = Depends(get_db)) -> JobOut:
+    return to_job_out(_require(db, job_id))
+
+
+@router.post("/{job_id}/cancel", response_model=JobOut)
+def cancel_job(job_id: str, db: Session = Depends(get_db)) -> JobOut:
+    """Ask a job to stop. A queued job stops now, a running one at the next step."""
+    job = _require(db, job_id)
+    if job.status in TERMINAL:
+        raise ApiError(409, "not_cancelable", "This job has already finished.")
+
+    job_queue.cancel(job_id)
+    if job.status == "queued":
+        crud.set_status(db, job, "canceled")
+        bus.publish(job_id, {"type": "canceled", "job_id": job_id})
+    return to_job_out(job)
+
+
+@router.post("/{job_id}/regenerate", response_model=JobOut)
+def regenerate_job(job_id: str, db: Session = Depends(get_db)) -> JobOut:
+    """Run the job again. The previous result is replaced when it finishes."""
+    job = _require(db, job_id)
+    if job.status in ("queued", "running"):
+        raise ApiError(409, "already_running", "This job has not finished yet.")
+
+    crud.clear_error(db, job)
+    crud.set_progress(db, job, 0, 0)
+    job.step = None
+    crud.set_status(db, job, "queued")
+    job_queue.enqueue(job.id)
+    return to_job_out(job)
+
+
+@router.delete("/{job_id}", status_code=204)
+def delete_job(job_id: str, db: Session = Depends(get_db)) -> Response:
+    if not crud.delete_job(db, job_id):
+        raise ApiError(404, "not_found", "No job with that id.")
+    return Response(status_code=204)
+
+
+@router.patch("/{job_id}/cues/{index}", response_model=CueOut)
+def edit_cue(
+    job_id: str, index: int, body: CueEdit, db: Session = Depends(get_db)
+) -> CueOut:
+    """Change the wording of one track on one cue."""
+    _require(db, job_id)
+    cue = crud.edit_cue(db, job_id, index, track=body.track, text=body.text)
+    if cue is None:
+        raise ApiError(404, "unknown_cue", f"This job has no cue {index}.")
+    return CueOut(index=cue.index, start_ms=cue.start_ms, end_ms=cue.end_ms, text=cue.text or {})
+
+
+@router.get("/{job_id}/download")
+def download_track(
+    job_id: str,
+    track: str,
+    format: Literal["srt", "vtt", "txt"] = "srt",
+    db: Session = Depends(get_db),
+) -> Response:
+    """Render one track as a subtitle file."""
+    job = _require(db, job_id)
+    if track not in {t.track_id for t in job.tracks}:
+        raise ApiError(404, "unknown_track", f"This job has no track {track}.")
+
+    segments = [
+        Segment(cue.start_ms / 1000, cue.end_ms / 1000, (cue.text or {}).get(track, ""))
+        for cue in job.cues
+    ]
+    filename = f"{_slug(job.title)}.{track}.{format}"
+    return Response(
+        content=render(segments, format),
+        media_type=MEDIA_TYPES[format],
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/{job_id}/events")
+def job_events(job_id: str, db: Session = Depends(get_db)) -> StreamingResponse:
+    """Server-sent events for one job.
+
+    The first message is a full snapshot so a client that connects late still
+    renders. After that only step and progress deltas are sent, and the stream
+    closes on the terminal event.
+    """
+    job = _require(db, job_id)
+    snapshot = to_job_out(job).model_dump(mode="json")
+    status = job.status
+
+    async def stream():
+        subscription = bus.subscribe(job_id)
+        try:
+            yield _sse("snapshot", snapshot)
+            if status in TERMINAL:
+                yield _sse(status, {"type": status, "job_id": job_id})
+                return
+            while True:
+                event = await subscription.get()
+                yield _sse(event.get("type", "update"), event)
+                if event.get("type") in TERMINAL:
+                    return
+        finally:
+            bus.unsubscribe(job_id, subscription)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _require(db: Session, job_id: str):
+    job = crud.get_job(db, job_id)
+    if job is None:
+        raise ApiError(404, "not_found", "No job with that id.")
+    return job
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _slug(title: str) -> str:
+    """Make a title safe to use as a filename."""
+    cleaned = re.sub(r"[^\w\s-]", "", title or "subtitles").strip()
+    return re.sub(r"[\s_]+", "-", cleaned)[:80] or "subtitles"

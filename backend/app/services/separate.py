@@ -56,6 +56,10 @@ def isolate_vocals(audio_path: str | Path, device: str = "cuda",
     with torch.inference_mode():
         sources = apply_model(model, wav[None], device=device, shifts=1, split=True,
                               overlap=0.25, progress=progress)[0]
+
+    # apply_model runs under inference mode, and torch refuses in place updates
+    # to its output once that block is left. Clone it into a normal tensor first.
+    sources = sources.clone()
     sources *= scale
     sources += ref.mean()
 

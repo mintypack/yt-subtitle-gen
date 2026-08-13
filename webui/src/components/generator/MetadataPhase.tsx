@@ -1,0 +1,166 @@
+import { useState } from 'react'
+import { ArrowRightIcon, SparklesIcon } from 'lucide-react'
+import type {
+  JobCreate,
+  Settings,
+  TranscribeMode,
+  TranslateMode,
+  VideoMetadata,
+} from '@/api/types'
+import { Button } from '@/components/ui/button'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Spinner } from '@/components/ui/spinner'
+import { useLanguages } from '@/hooks/useSettings'
+import { languageName } from '@/lib/lang'
+import { PlanPicker } from './PlanPicker'
+import { TrackInventory } from './TrackInventory'
+
+interface Props {
+  video: VideoMetadata
+  settings: Settings | undefined
+  onSubmit: (payload: Omit<JobCreate, 'url'>) => void
+  submitting: boolean
+}
+
+/**
+ * Owns the create-job payload. Keyed by video id from the parent, so pasting a
+ * different URL re-initialises every default instead of leaking the old choices.
+ */
+export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) {
+  const { data: languages } = useLanguages()
+
+  const original = video.audio_streams.find((stream) => stream.original) ?? video.audio_streams[0]
+  const [audioStreamId, setAudioStreamId] = useState<string | null>(original?.id ?? null)
+  const [sourceLang, setSourceLang] = useState(video.detected_source_lang ?? 'auto')
+  const [targetLang, setTargetLang] = useState(settings?.defaults.target_lang ?? 'en')
+
+  const preference = settings?.defaults.on_existing_captions ?? 'ask'
+  const captionFor = (lang: string) => video.caption_tracks.find((track) => track.lang === lang)
+  const preferExisting = (lang: string) =>
+    preference === 'use_existing' && Boolean(captionFor(lang))
+
+  const [transcribeMode, setTranscribeMode] = useState<TranscribeMode>(
+    preferExisting(sourceLang) ? 'existing' : 'whisper',
+  )
+  const [translateMode, setTranslateMode] = useState<TranslateMode>(
+    preferExisting(targetLang) ? 'existing' : 'llm',
+  )
+
+  // Switching the target language can invalidate a "use existing" choice.
+  const effectiveTranslateMode: TranslateMode =
+    translateMode === 'existing' && !captionFor(targetLang) ? 'llm' : translateMode
+  const effectiveTranscribeMode: TranscribeMode =
+    transcribeMode === 'existing' && !captionFor(sourceLang) ? 'whisper' : transcribeMode
+
+  const nothingToGenerate =
+    effectiveTranscribeMode === 'existing' && effectiveTranslateMode === 'existing'
+
+  const summary = [
+    effectiveTranscribeMode === 'whisper'
+      ? `Transcribe the ${languageName(sourceLang)} audio with Whisper`
+      : `Reuse the published ${languageName(sourceLang)} caption`,
+    effectiveTranslateMode === 'llm'
+      ? `translate to ${languageName(targetLang)} with an LLM`
+      : `reuse the published ${languageName(targetLang)} caption`,
+  ].join(', then ')
+
+  const options = languages ?? []
+
+  return (
+    <div className="flex flex-col gap-6">
+      <TrackInventory
+        audioStreams={video.audio_streams}
+        captionTracks={video.caption_tracks}
+        selectedStreamId={audioStreamId}
+        onSelectStream={setAudioStreamId}
+      />
+
+      <div className="flex flex-wrap items-end gap-4">
+        <Field className="w-52">
+          <FieldLabel htmlFor="source-lang">Original language</FieldLabel>
+          <Select value={sourceLang} onValueChange={setSourceLang}>
+            <SelectTrigger id="source-lang">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="auto">Auto-detect</SelectItem>
+                {options.map((language) => (
+                  <SelectItem key={language.code} value={language.code}>
+                    {language.name}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <FieldDescription>Whisper detects it from audio. Override if wrong.</FieldDescription>
+        </Field>
+
+        <ArrowRightIcon className="mb-8 size-5 text-muted-foreground" />
+
+        <Field className="w-52">
+          <FieldLabel htmlFor="target-lang">Translate to</FieldLabel>
+          <Select value={targetLang} onValueChange={setTargetLang}>
+            <SelectTrigger id="target-lang">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {options.map((language) => (
+                  <SelectItem key={language.code} value={language.code}>
+                    {language.name}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <FieldDescription>Target language</FieldDescription>
+        </Field>
+      </div>
+
+      <PlanPicker
+        sourceLang={sourceLang}
+        targetLang={targetLang}
+        captionTracks={video.caption_tracks}
+        transcribeMode={effectiveTranscribeMode}
+        translateMode={effectiveTranslateMode}
+        onTranscribeMode={setTranscribeMode}
+        onTranslateMode={setTranslateMode}
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-dashed border-border px-4 py-3">
+        <p className="text-sm">{summary}.</p>
+        <Button
+          size="lg"
+          disabled={submitting || sourceLang === targetLang}
+          onClick={() =>
+            onSubmit({
+              audio_stream_id: audioStreamId,
+              source_lang: sourceLang,
+              target_lang: targetLang,
+              transcribe_mode: effectiveTranscribeMode,
+              translate_mode: effectiveTranslateMode,
+            })
+          }
+        >
+          {submitting ? <Spinner data-icon="inline-start" /> : <SparklesIcon data-icon="inline-start" />}
+          {nothingToGenerate ? 'Load subtitles' : 'Generate'}
+        </Button>
+      </div>
+
+      {sourceLang === targetLang ? (
+        <p className="text-sm text-destructive">
+          Pick a target language different from the original.
+        </p>
+      ) : null}
+    </div>
+  )
+}

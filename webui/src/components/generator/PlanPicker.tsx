@@ -1,0 +1,129 @@
+import { CircleAlertIcon, CircleCheckIcon } from 'lucide-react'
+import type { CaptionTrack, TranscribeMode, TranslateMode } from '@/api/types'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { languageName } from '@/lib/lang'
+import { cn } from '@/lib/utils'
+
+const ITEM = 'h-auto flex-1 flex-col items-start gap-0.5 px-3 py-2.5 text-left whitespace-normal'
+const SELECTED = 'data-[state=on]:border-primary data-[state=on]:bg-primary/10'
+
+interface Props {
+  sourceLang: string
+  targetLang: string
+  captionTracks: CaptionTrack[]
+  transcribeMode: TranscribeMode
+  translateMode: TranslateMode
+  onTranscribeMode: (mode: TranscribeMode) => void
+  onTranslateMode: (mode: TranslateMode) => void
+}
+
+/** Whether YouTube already publishes a caption in this language, and how good it is. */
+function captionFor(tracks: CaptionTrack[], lang: string): CaptionTrack | undefined {
+  return tracks.find((track) => track.lang === lang) ?? tracks.find((t) => t.lang.startsWith(lang))
+}
+
+function FoundLine({ caption, lang }: { caption: CaptionTrack | undefined; lang: string }) {
+  if (!caption) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+        <CircleAlertIcon className="size-4 text-warning" />
+        No {languageName(lang)} caption on YouTube
+      </p>
+    )
+  }
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted-foreground">
+      {caption.kind === 'manual' ? (
+        <CircleCheckIcon className="size-4 text-success" />
+      ) : (
+        <CircleAlertIcon className="size-4 text-warning" />
+      )}
+      {caption.kind === 'manual' ? 'Manual' : 'Only auto-translated'} {languageName(lang)} caption
+      on YouTube
+    </p>
+  )
+}
+
+export function PlanPicker({
+  sourceLang,
+  targetLang,
+  captionTracks,
+  transcribeMode,
+  translateMode,
+  onTranscribeMode,
+  onTranslateMode,
+}: Props) {
+  const sourceCaption = captionFor(captionTracks, sourceLang)
+  const targetCaption = captionFor(captionTracks, targetLang)
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle>1 &middot; Transcript</CardTitle>
+          <CardDescription>Original audio &middot; {languageName(sourceLang)}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <FoundLine caption={sourceCaption} lang={sourceLang} />
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            value={transcribeMode}
+            onValueChange={(value) => value && onTranscribeMode(value as TranscribeMode)}
+            className="w-full"
+          >
+            <ToggleGroupItem value="whisper" className={cn(ITEM, SELECTED)}>
+              <span className="font-medium">Transcribe with Whisper</span>
+              <span className="text-xs text-muted-foreground">
+                most accurate timing and punctuation
+              </span>
+            </ToggleGroupItem>
+            <ToggleGroupItem
+              value="existing"
+              disabled={!sourceCaption}
+              className={cn(ITEM, SELECTED)}
+            >
+              <span className="font-medium">Use YouTube caption</span>
+              <span className="text-xs text-muted-foreground">
+                {sourceCaption ? 'instant, skips transcription' : 'none published'}
+              </span>
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>2 &middot; Translation</CardTitle>
+          <CardDescription>Target &middot; {languageName(targetLang)}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <FoundLine caption={targetCaption} lang={targetLang} />
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            value={translateMode}
+            onValueChange={(value) => value && onTranslateMode(value as TranslateMode)}
+            className="w-full"
+          >
+            <ToggleGroupItem value="llm" className={cn(ITEM, SELECTED)}>
+              <span className="font-medium">Translate with an LLM</span>
+              <span className="text-xs text-muted-foreground">higher quality wording</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem
+              value="existing"
+              disabled={!targetCaption}
+              className={cn(ITEM, SELECTED)}
+            >
+              <span className="font-medium">Use YouTube caption</span>
+              <span className="text-xs text-muted-foreground">
+                {targetCaption ? 'instant, skips translation' : 'none published'}
+              </span>
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

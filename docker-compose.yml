@@ -1,0 +1,43 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      SUBGEN_HOST: 0.0.0.0
+      SUBGEN_PORT: 8000
+      # Only needed for speaker diarization, which is off by default.
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      # SQLite database, downloaded audio and generated subtitle files.
+      - ./backend/data:/app/data
+      # Reuse the models already on the host rather than re-downloading ~5.7 GB
+      # of whisper, wav2vec2, demucs and pyannote weights on first run.
+      - ${HOME}/.cache/huggingface:/root/.cache/huggingface
+      - ${HOME}/.cache/torch:/root/.cache/torch
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      # Importing torch takes a while on a cold start.
+      start_period: 90s
+    restart: unless-stopped
+
+  web:
+    build: ./webui
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped

@@ -1,0 +1,16 @@
+# The host venv is ~7 GB and would be copied into the build context otherwise.
+.venv/
+
+# Runtime state belongs in the mounted volume, not the image.
+data/
+
+# Secrets are passed as environment variables from compose.
+.env
+
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+Dockerfile
+.dockerignore

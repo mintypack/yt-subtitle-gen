@@ -29,3 +29,6 @@ output/
 
 # Design notes, kept local
 docs/
+
+# Machine-local compose overrides
+docker-compose.override.yml

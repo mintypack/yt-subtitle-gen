@@ -9,10 +9,12 @@ services:
     volumes:
       # SQLite database, downloaded audio and generated subtitle files.
       - ./backend/data:/app/data
-      # Reuse the models already on the host rather than re-downloading ~5.7 GB
-      # of whisper, wav2vec2, demucs and pyannote weights on first run.
-      - ${HOME}/.cache/huggingface:/root/.cache/huggingface
-      - ${HOME}/.cache/torch:/root/.cache/torch
+      # Model weights, in docker-managed volumes so a fresh machine needs no host
+      # layout and nothing writes into the user's home as root. Downloads ~5.7 GB
+      # on first run. To reuse an existing host cache instead, see
+      # docker-compose.override.yml.example.
+      - hf-cache:/root/.cache/huggingface
+      - torch-cache:/root/.cache/torch
     deploy:
       resources:
         reservations:
@@ -41,3 +43,7 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  hf-cache:
+  torch-cache:

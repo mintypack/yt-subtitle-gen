@@ -1,0 +1,16 @@
+# Machine-local overrides. Copy to docker-compose.override.yml and compose will
+# merge it automatically; the copy is gitignored.
+#
+# Use this on a machine that already has the models under ~/.cache and also runs
+# the backend natively with uv. Volume entries are merged by container path, so
+# these replace the named volumes from docker-compose.yml.
+#
+# Trade-off: the backend container runs as root, so any model it downloads lands
+# in your home cache root-owned, and a later native `uv run` may fail to read it.
+# Fix with: chown -R $USER ~/.cache/huggingface ~/.cache/torch
+
+services:
+  backend:
+    volumes:
+      - ${HOME}/.cache/huggingface:/root/.cache/huggingface
+      - ${HOME}/.cache/torch:/root/.cache/torch

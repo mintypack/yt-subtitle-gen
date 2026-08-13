@@ -9,6 +9,11 @@ import httpx
 
 from app.schemas.settings import ConnectionTestResult, ModelInfo, SettingsIn
 
+# OpenRouter app attribution.
+# https://openrouter.ai/docs/app-attribution
+APP_URL = "https://github.com/mintypack/yt-subtitle-gen"
+APP_TITLE = "yt-subtitle-gen"
+
 
 class LLMError(Exception):
     """The provider could not be reached or refused the request."""
@@ -36,6 +41,9 @@ class LLMClient:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if self.provider == "openrouter":
+            headers["HTTP-Referer"] = APP_URL
+            headers["X-OpenRouter-Title"] = APP_TITLE
         return headers
 
     def _open(self) -> httpx.AsyncClient:

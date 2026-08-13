@@ -78,6 +78,46 @@ def test_chat_sends_no_auth_header_for_a_local_provider():
     assert seen["auth"] is None
 
 
+def test_chat_sends_the_openrouter_app_attribution():
+    seen = {}
+
+    def handler(request):
+        seen["referer"] = request.headers.get("http-referer")
+        seen["title"] = request.headers.get("x-openrouter-title")
+        return chat_reply("ok")
+
+    run(client_with(handler).chat("m", [{"role": "user", "content": "hi"}]))
+
+    assert seen["referer"] == "https://github.com/mintypack/yt-subtitle-gen"
+    assert seen["title"] == "yt-subtitle-gen"
+
+
+def test_list_models_sends_the_openrouter_app_attribution():
+    seen = {}
+
+    def handler(request):
+        seen["referer"] = request.headers.get("http-referer")
+        return httpx.Response(200, json={"data": [{"id": "a/b"}]})
+
+    run(client_with(handler).list_models())
+
+    assert seen["referer"] == "https://github.com/mintypack/yt-subtitle-gen"
+
+
+def test_chat_sends_no_attribution_for_a_local_provider():
+    seen = {}
+
+    def handler(request):
+        seen["referer"] = request.headers.get("http-referer")
+        seen["title"] = request.headers.get("x-openrouter-title")
+        return chat_reply("ok")
+
+    run(client_with(handler, provider="ollama", api_key=None).chat("m", [{"role": "user", "content": "hi"}]))
+
+    assert seen["referer"] is None
+    assert seen["title"] is None
+
+
 def test_chat_raises_on_an_error_status():
     def handler(request):
         return httpx.Response(401, json={"error": {"message": "No auth credentials found"}})

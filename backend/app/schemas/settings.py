@@ -31,15 +31,15 @@ class TranscriptionSettings(BaseModel):
     diarize: bool = False
     isolate_vocals: bool = False
     verify_with_api: bool = False
-    verify_model: str = "anthropic/claude-sonnet-4"
+    verify_model: str = "google/gemini-3.5-flash-lite"
 
 
 class TranslationSettings(BaseModel):
-    model: str = "anthropic/claude-sonnet-4"
+    model: str = "google/gemini-3.5-flash-lite"
     temperature: float = 0.3
     batch_size: int = 40
     review_pass: bool = False
-    review_model: str = "anthropic/claude-sonnet-4"
+    review_model: str = "google/gemini-3.5-flash-lite"
 
 
 class DefaultsSettings(BaseModel):

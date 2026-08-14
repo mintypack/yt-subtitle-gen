@@ -3,10 +3,13 @@
 FROM python:3.13-slim-bookworm
 
 # ffmpeg is used by yt-dlp and demucs; git covers any dependency that resolves
-# to a source checkout rather than a wheel.
+# to a source checkout rather than a wheel. nodejs runs YouTube's player script:
+# without a JS runtime the media URLs of some videos cannot be deciphered and
+# their download fails with a 403, while metadata extraction still works.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \
       git \
+      nodejs \
       ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

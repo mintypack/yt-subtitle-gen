@@ -1,6 +1,6 @@
 services:
   backend:
-    build: ./backend
+    image: ghcr.io/mintypack/yt-subtitle-gen-backend:${SUBGEN_VERSION:-latest}
     environment:
       SUBGEN_HOST: 0.0.0.0
       SUBGEN_PORT: 8000
@@ -34,7 +34,7 @@ services:
     restart: unless-stopped
 
   web:
-    build: ./webui
+    image: ghcr.io/mintypack/yt-subtitle-gen-web:${SUBGEN_VERSION:-latest}
     ports:
       - "8080:80"
     depends_on:

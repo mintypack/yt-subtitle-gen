@@ -43,11 +43,27 @@ and export SRT, VTT or plain text.
 ```bash
 git clone https://github.com/mintypack/yt-subtitle-gen.git
 cd yt-subtitle-gen
-docker compose up -d --build
+docker compose up -d
 ```
 
-Open <http://localhost:8080>, go to Settings, and enter your provider details.
-The first request will be slow while the models download.
+That pulls prebuilt images from GitHub Container Registry. Open
+<http://localhost:8080>, go to Settings, and enter your provider details. The
+first request will be slow while the models download.
+
+`latest` is used by default. To pin a version, set `SUBGEN_VERSION`:
+
+```bash
+SUBGEN_VERSION=0.1.0 docker compose up -d
+```
+
+To build from this checkout instead of pulling:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+Passing `-f` turns off the automatic merge of `docker-compose.override.yml`, so
+a machine that also uses one has to name all three files.
 
 Only the web container publishes a port. Nginx serves the built frontend and
 proxies `/api` to the backend on the internal network, with response buffering
@@ -107,6 +123,18 @@ Tests:
 cd backend && uv run pytest
 cd webui && pnpm test
 ```
+
+## Releasing
+
+Pushing a `v*.*.*` tag builds both images and publishes them to GHCR:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+`v0.1.0` publishes `0.1.0`, `0.1` and `latest` for each image. Tests are not run
+in CI, so run them before tagging.
 
 ## API
 

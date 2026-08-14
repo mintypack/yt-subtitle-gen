@@ -8,7 +8,7 @@ services:
       HF_TOKEN: ${HF_TOKEN:-}
     volumes:
       # SQLite database, downloaded audio and generated subtitle files.
-      - ./backend/data:/app/data
+      - subgen-data:/app/data
       # Model weights, in docker-managed volumes so a fresh machine needs no host
       # layout and nothing writes into the user's home as root. Downloads ~5.7 GB
       # on first run. To reuse an existing host cache instead, see
@@ -45,3 +45,4 @@ services:
 volumes:
   hf-cache:
   torch-cache:
+  subgen-data:

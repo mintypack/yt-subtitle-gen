@@ -10,7 +10,7 @@ and export SRT, VTT or plain text.
 
 [//]: # (![]&#40;https://files.catbox.moe/613pxu.mp4&#41;)
 
-<iframe width="560" height="315" src="https://files.catbox.moe/613pxu.mp4" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+[![](assets/demo.gif)](https://files.catbox.moe/613pxu.mp4)
 
 ## What it does
 

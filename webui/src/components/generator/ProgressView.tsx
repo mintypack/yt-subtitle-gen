@@ -21,7 +21,9 @@ const ORDER: JobStep[] = [
 function label(step: JobStep, job: Job): string {
   switch (step) {
     case 'fetch':
-      return 'Fetching video and audio'
+      return job.transcribe_mode === 'whisper'
+        ? 'Fetching audio'
+        : 'Fetching the published caption'
     case 'transcribe':
       return job.transcribe_mode === 'whisper'
         ? 'Transcribing audio'

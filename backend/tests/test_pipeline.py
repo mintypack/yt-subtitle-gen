@@ -80,16 +80,17 @@ def test_classify_keeps_the_exception_message():
 @pytest.fixture
 def fake_services(monkeypatch):
     """Swap the GPU and network services for predictable stand-ins."""
-    calls = {"translate": [], "review": [], "proofread": []}
+    calls = {"transcribe": [], "translate": [], "review": [], "proofread": []}
 
     monkeypatch.setattr(
         pipeline.youtube, "download_audio", lambda url, dest, stream_id=None: Path("/tmp/a.m4a")
     )
-    monkeypatch.setattr(
-        pipeline.transcription,
-        "transcribe",
-        lambda *a, **kw: ([seg(0, 1, "hello"), seg(1, 2, "there")], "en"),
-    )
+
+    def transcribe(audio_path, **kw):
+        calls["transcribe"].append(kw)
+        return [seg(0, 1, "hello"), seg(1, 2, "there")], "en"
+
+    monkeypatch.setattr(pipeline.transcription, "transcribe", transcribe)
 
     async def translate(client, model, texts, **kw):
         calls["translate"].append((model, list(texts)))
@@ -134,6 +135,55 @@ def test_run_job_finishes_with_both_tracks_and_cues(db, video, fake_services):
         {"wh-en": "hello", "llm-es": "HELLO"},
         {"wh-en": "there", "llm-es": "THERE"},
     ]
+
+
+# Which language reaches the ASR model
+
+
+def test_run_job_transcribes_in_the_language_of_the_chosen_audio_stream(db, video, fake_services):
+    job = make_job(db, video, audio_stream_id="ja-dub")
+
+    run(pipeline.run_job(job.id))
+
+    assert fake_services["transcribe"][0]["language"] == "ja"
+
+
+def test_run_job_keeps_an_explicit_source_language_over_the_audio_stream(db, video, fake_services):
+    job = make_job(db, video, audio_stream_id="ja-dub", source_lang="ko")
+
+    run(pipeline.run_job(job.id))
+
+    assert fake_services["transcribe"][0]["language"] == "ko"
+
+
+def test_run_job_leaves_the_language_unset_when_the_stream_has_no_language(
+    db, video, fake_services
+):
+    job = make_job(db, video, audio_stream_id="und-orig")
+
+    run(pipeline.run_job(job.id))
+
+    assert fake_services["transcribe"][0]["language"] is None
+
+
+def test_run_job_reuses_any_published_caption_when_the_source_language_is_auto(
+    db, video, fake_services, monkeypatch
+):
+    """The stream language must not narrow which caption track can be reused."""
+    from app.schemas.video import CaptionTrack
+
+    video.caption_tracks = [CaptionTrack(lang="en", kind="manual")]
+    monkeypatch.setattr(pipeline.youtube, "inspect", lambda url: video)
+    monkeypatch.setattr(
+        pipeline.youtube, "fetch_captions", lambda url, lang, kind="manual": [seg(0, 1, "hello")]
+    )
+    job = make_job(db, video, audio_stream_id="ja-dub", transcribe_mode="existing")
+
+    run(pipeline.run_job(job.id))
+
+    done = reload(db, job.id)
+    assert done.status == "done"
+    assert [t.track_id for t in done.tracks] == ["yt-en", "llm-es"]
 
 
 def test_run_job_stores_cue_timings_in_milliseconds(db, video, fake_services):

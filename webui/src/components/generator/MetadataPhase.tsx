@@ -39,8 +39,16 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
 
   const original = video.audio_streams.find((stream) => stream.original) ?? video.audio_streams[0]
   const [audioStreamId, setAudioStreamId] = useState<string | null>(original?.id ?? null)
-  const [sourceLang, setSourceLang] = useState(video.detected_source_lang ?? 'auto')
+  const [langOverride, setLangOverride] = useState<string | null>(null)
   const [targetLang, setTargetLang] = useState(settings?.defaults.target_lang ?? 'en')
+
+  // The picked audio track is what Whisper will hear, so its language is a better
+  // default than the video's own tag, which describes the original upload. Derived
+  // rather than stored so switching tracks moves it; an explicit pick still wins.
+  const streamLang = video.audio_streams.find((stream) => stream.id === audioStreamId)?.lang
+  const detectedLang =
+    streamLang && streamLang !== 'und' ? streamLang : (video.detected_source_lang ?? 'auto')
+  const sourceLang = langOverride ?? detectedLang
 
   const preference = settings?.defaults.on_existing_captions ?? 'ask'
   const captionFor = (lang: string) => video.caption_tracks.find((track) => track.lang === lang)
@@ -86,7 +94,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
       <div className="flex flex-wrap items-end gap-4">
         <Field className="w-52">
           <FieldLabel htmlFor="source-lang">Original language</FieldLabel>
-          <Select value={sourceLang} onValueChange={setSourceLang}>
+          <Select value={sourceLang} onValueChange={setLangOverride}>
             <SelectTrigger id="source-lang">
               <SelectValue />
             </SelectTrigger>
@@ -101,7 +109,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
               </SelectGroup>
             </SelectContent>
           </Select>
-          <FieldDescription>Whisper detects it from audio. Override if wrong.</FieldDescription>
+          <FieldDescription>Taken from the selected audio track. Override if wrong.</FieldDescription>
         </Field>
 
         <ArrowRightIcon className="mb-8 size-5 text-muted-foreground" />

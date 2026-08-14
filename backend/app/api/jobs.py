@@ -1,6 +1,7 @@
 import json
 import re
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import StreamingResponse
@@ -137,7 +138,7 @@ def download_track(
     return Response(
         content=render(segments, format),
         media_type=MEDIA_TYPES[format],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": _disposition(filename)},
     )
 
 
@@ -184,6 +185,18 @@ def _require(db: Session, job_id: str):
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _disposition(filename: str) -> str:
+    """Build a Content-Disposition value for a filename.
+
+    Header values are latin-1, so a title that carries characters outside that
+    range is sent percent encoded in the RFC 5987 form rather than inline.
+    """
+    encoded = quote(filename)
+    if encoded != filename:
+        return f"attachment; filename*=utf-8''{encoded}"
+    return f'attachment; filename="{filename}"'
 
 
 def _slug(title: str) -> str:

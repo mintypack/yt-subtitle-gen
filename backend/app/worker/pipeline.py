@@ -70,6 +70,11 @@ async def _generate(db, job) -> None:
 
     # fetch and transcribe
     if job.transcribe_mode == "whisper":
+        # Whisper detects the language from the first 30 seconds only, which is
+        # unreliable on music-heavy openings, so prefer the language of the audio
+        # track being downloaded. Scoped to this branch: _existing_track reads
+        # "auto" as "reuse whatever is published" and must keep doing so.
+        asr_lang = source_lang or youtube.lang_from_stream_id(job.audio_stream_id)
         audio_path = await asyncio.to_thread(
             youtube.download_audio, job.url, settings.audio_dir, job.audio_stream_id
         )
@@ -81,7 +86,7 @@ async def _generate(db, job) -> None:
             device=cfg.transcription.device,
             compute_type=cfg.transcription.compute_type,
             diarize=cfg.transcription.diarize,
-            language=source_lang,
+            language=asr_lang,
             isolate_vocals=cfg.transcription.isolate_vocals,
             word_alignment=cfg.transcription.word_alignment,
             # The callback fires on the worker thread, so hop back to the loop

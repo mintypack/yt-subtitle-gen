@@ -192,11 +192,24 @@ def _error_for(message: str) -> type[Exception]:
     return VideoUnavailableError
 
 
+def lang_from_stream_id(audio_stream_id: str | None) -> str | None:
+    """Read the language back out of an audio stream id.
+
+    Ids are built as "<lang>-orig" or "<lang>-dub". Returns None when the id is
+    missing, malformed, or carries the "und" placeholder that _parse_audio_streams
+    uses for a stream yt-dlp reports no language for.
+    """
+    if not audio_stream_id or "-" not in audio_stream_id:
+        return None
+    lang = audio_stream_id.rsplit("-", 1)[0]
+    return lang if lang and lang != "und" else None
+
+
 def _audio_format_selector(audio_stream_id: str | None) -> str:
     """Build a yt-dlp format string for one audio stream id."""
-    if not audio_stream_id:
+    lang = lang_from_stream_id(audio_stream_id)
+    if lang is None:
         return "bestaudio/best"
-    lang = audio_stream_id.rsplit("-", 1)[0]
     return f"bestaudio[language^={lang}]/bestaudio/best"
 
 

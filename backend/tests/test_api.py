@@ -1,3 +1,5 @@
+from urllib.parse import quote, unquote
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -286,6 +288,31 @@ def test_download_supports_vtt_and_txt(client, db, video):
 
     assert vtt.text.startswith("WEBVTT")
     assert txt.text == "Hello\nthere\n"
+
+
+def test_download_keeps_a_plain_filename_for_an_ascii_title(client, db, video):
+    job = finished_job(db, video)
+
+    response = client.get(f"/api/jobs/{job.id}/download", params={"track": "llm-es"})
+
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="Never-Gonna-Give-You-Up.llm-es.srt"'
+    )
+
+
+def test_download_encodes_a_non_latin1_title(client, db, video):
+    job = finished_job(db, video.model_copy(update={"title": "日本語のタイトル"}))
+
+    response = client.get(f"/api/jobs/{job.id}/download", params={"track": "llm-es"})
+
+    assert response.status_code == 200
+    disposition = response.headers["content-disposition"]
+    # RFC 5987 form, so the title survives instead of being stripped.
+    assert disposition == (
+        "attachment; filename*=utf-8''" + quote("日本語のタイトル.llm-es.srt")
+    )
+    assert unquote(disposition.split("''")[1]) == "日本語のタイトル.llm-es.srt"
+    disposition.encode("latin-1")
 
 
 def test_download_rejects_an_unknown_track(client, db, video):

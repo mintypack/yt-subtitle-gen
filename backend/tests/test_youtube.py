@@ -262,3 +262,16 @@ def test_audio_format_selector_targets_the_chosen_language():
 
 def test_audio_format_selector_falls_back_when_no_stream_is_chosen():
     assert youtube._audio_format_selector(None) == "bestaudio/best"
+
+
+# Reading the language back out of a stream id
+
+
+@pytest.mark.parametrize("stream_id, lang", [("ja-orig", "ja"), ("pt-BR-dub", "pt-BR")])
+def test_lang_from_stream_id_reads_the_language(stream_id, lang):
+    assert youtube.lang_from_stream_id(stream_id) == lang
+
+
+@pytest.mark.parametrize("stream_id", [None, "", "und-orig", "orig"])
+def test_lang_from_stream_id_returns_none_when_the_language_is_unknown(stream_id):
+    assert youtube.lang_from_stream_id(stream_id) is None

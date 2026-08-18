@@ -3,15 +3,19 @@
 FROM python:3.13-slim-bookworm
 
 # ffmpeg is used by yt-dlp and demucs; git covers any dependency that resolves
-# to a source checkout rather than a wheel. nodejs runs YouTube's player script:
-# without a JS runtime the media URLs of some videos cannot be deciphered and
-# their download fails with a 403, while metadata extraction still works.
+# to a source checkout rather than a wheel.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \
       git \
-      nodejs \
       ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# node runs YouTube's player script: without a JS runtime the media URLs cannot
+# be deciphered and the download fails with a 403, while metadata extraction
+# still works. yt-dlp requires node 22 or newer and silently ignores anything
+# older, so the binary comes from the official image rather than bookworm, which
+# ships node 18. Only the binary is needed; npm is not.
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 
 # Matches the uv that wrote uv.lock, so --frozen reads the same lockfile format.
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /uvx /bin/

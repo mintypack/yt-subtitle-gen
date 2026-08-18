@@ -3,7 +3,7 @@
  */
 
 export type TranscribeMode = 'whisper' | 'existing'
-export type TranslateMode = 'llm' | 'existing'
+export type TranslateMode = 'llm' | 'existing' | 'none'
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'canceled'
 export type JobStep =
   | 'fetch'
@@ -113,6 +113,7 @@ export interface JobSummary {
   duration_ms: number | null
   source_lang: string
   target_lang: string
+  translate_mode: TranslateMode
   status: JobStatus
   created_at: string
   tracks: Track[]

@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 const TITLES: Record<string, string> = {
   url: 'That link did not work',
   private: 'Video unavailable',
+  fetch: 'Could not download the video',
   translate: 'Translation failed',
   network: 'Could not reach the provider',
   transcribe: 'Transcription failed',

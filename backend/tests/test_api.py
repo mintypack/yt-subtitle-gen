@@ -128,6 +128,16 @@ def test_create_job_puts_it_on_the_worker_queue(client, stub_inspect):
     assert job_queue.pending() == before + 1
 
 
+def test_create_job_accepts_a_transcribe_only_plan(client, stub_inspect):
+    response = client.post(
+        "/api/jobs",
+        json={"url": stub_inspect.url, "target_lang": "en", "translate_mode": "none"},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["translate_mode"] == "none"
+
+
 def test_create_job_rejects_a_bad_link(client, stub_inspect):
     response = client.post("/api/jobs", json={"url": "https://vimeo.com/1", "target_lang": "es"})
 
@@ -164,6 +174,14 @@ def test_list_jobs_returns_summaries_without_cues(client, db, video):
     assert body["total"] == 1
     assert body["items"][0]["title"] == "Never Gonna Give You Up"
     assert "cues" not in body["items"][0]
+
+
+def test_list_jobs_summaries_carry_the_translate_mode(client, db, video):
+    finished_job(db, video, translate_mode="none")
+
+    body = client.get("/api/jobs").json()
+
+    assert body["items"][0]["translate_mode"] == "none"
 
 
 def test_list_jobs_filters_by_status(client, db, video):

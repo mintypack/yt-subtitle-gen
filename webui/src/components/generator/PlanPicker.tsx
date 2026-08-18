@@ -56,6 +56,7 @@ export function PlanPicker({
 }: Props) {
   const sourceCaption = captionFor(captionTracks, sourceLang)
   const targetCaption = captionFor(captionTracks, targetLang)
+  const skipping = translateMode === 'none'
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
@@ -96,10 +97,19 @@ export function PlanPicker({
       <Card>
         <CardHeader>
           <CardTitle>2 &middot; Translation</CardTitle>
-          <CardDescription>Target &middot; {languageName(targetLang)}</CardDescription>
+          <CardDescription>
+            {skipping ? 'Transcript only' : `Target · ${languageName(targetLang)}`}
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          <FoundLine caption={targetCaption} lang={targetLang} />
+          {skipping ? (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <CircleCheckIcon className="size-4 text-success" />
+              Only the {languageName(sourceLang)} transcript will be produced
+            </p>
+          ) : (
+            <FoundLine caption={targetCaption} lang={targetLang} />
+          )}
           <ToggleGroup
             type="single"
             variant="outline"
@@ -120,6 +130,10 @@ export function PlanPicker({
               <span className="text-xs text-muted-foreground">
                 {targetCaption ? 'instant, skips translation' : 'none published'}
               </span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="none" className={cn(ITEM, SELECTED)}>
+              <span className="font-medium">Skip translation</span>
+              <span className="text-xs text-muted-foreground">transcript only, no LLM call</span>
             </ToggleGroupItem>
           </ToggleGroup>
         </CardContent>

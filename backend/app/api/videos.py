@@ -34,3 +34,5 @@ def inspect_or_raise(url: str) -> VideoMetadata:
         raise ApiError(400, "invalid_url", str(exc)) from exc
     except youtube.VideoUnavailableError as exc:
         raise ApiError(403, "video_unavailable", str(exc)) from exc
+    except youtube.DownloadFailedError as exc:
+        raise ApiError(502, "download_failed", str(exc)) from exc

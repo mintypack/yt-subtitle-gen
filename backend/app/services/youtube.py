@@ -20,6 +20,15 @@ class VideoUnavailableError(Exception):
     """Video is private, removed, or otherwise inaccessible (-> 403)."""
 
 
+class DownloadFailedError(Exception):
+    """yt-dlp could not retrieve the video although it exists (-> 502).
+
+    Covers the failures that say nothing about the video itself: a rejected
+    media url, a throttled or blocked request, an extractor that cannot read
+    the player. These are worth retrying, unlike VideoUnavailableError.
+    """
+
+
 # youtube.com/watch?v=ID, youtu.be/ID, /shorts/ID, /embed/ID, /live/ID
 _VIDEO_ID = r"(?P<id>[\w-]{11})"
 _URL_PATTERNS = (
@@ -71,6 +80,7 @@ def inspect(url: str) -> VideoMetadata:
     Raises:
         InvalidURLError: The link is not a recognised YouTube video link.
         VideoUnavailableError: The video is private, removed or age gated.
+        DownloadFailedError: The video could not be read for any other reason.
     """
     if video_id_from_url(url) is None:
         raise InvalidURLError("That does not look like a valid YouTube link.")
@@ -107,7 +117,8 @@ def download_audio(url: str, dest_dir: Path, audio_stream_id: str | None = None)
         Path to the downloaded m4a file.
 
     Raises:
-        VideoUnavailableError: The video cannot be downloaded.
+        DownloadFailedError: The audio could not be downloaded.
+        VideoUnavailableError: The video is private, removed or age gated.
     """
     from yt_dlp import YoutubeDL
 
@@ -125,7 +136,7 @@ def download_audio(url: str, dest_dir: Path, audio_stream_id: str | None = None)
 
     path = dest_dir / f"{info['id']}.m4a"
     if not path.exists():
-        raise VideoUnavailableError(f"Audio download produced no file for {info['id']}.")
+        raise DownloadFailedError(f"Audio download produced no file for {info['id']}.")
     return path
 
 
@@ -142,6 +153,7 @@ def fetch_captions(url: str, lang: str, kind: str = "manual") -> list[Segment]:
 
     Raises:
         VideoUnavailableError: The requested track is not published.
+        DownloadFailedError: The caption track could not be read.
     """
     info = _extract_info(url)
     pool = info.get("subtitles" if kind == "manual" else "automatic_captions") or {}
@@ -158,8 +170,13 @@ _BASE_OPTS = {
     "quiet": True,
     "no_warnings": True,
     "noprogress": True,
-    # YouTube needs a JS runtime to solve the player challenge.
+    # YouTube needs a JS runtime to solve the player challenge. yt-dlp wants node
+    # 22 or newer plus the solver script from yt-dlp-ejs; the image carries both.
     "js_runtimes": {"node": {}},
+    # The clients yt-dlp picks by default fall back to android vr, whose media
+    # urls answer 403. web_embedded is the client whose audio formats still
+    # download once the player challenge is solved.
+    "extractor_args": {"youtube": {"player_client": ["web_embedded"]}},
 }
 
 
@@ -178,18 +195,23 @@ def _guard(call):
     except Exception as exc:
         raise _error_for(str(exc))(str(exc)) from exc
     if info is None:
-        raise VideoUnavailableError("yt-dlp returned no information for this video.")
+        raise DownloadFailedError("yt-dlp returned no information for this video.")
     return info
 
 
 def _error_for(message: str) -> type[Exception]:
-    """Pick the exception type that matches a yt-dlp error message."""
+    """Pick the exception type that matches a yt-dlp error message.
+
+    Only the messages that name a reason to believe the video is gone map to
+    VideoUnavailableError; anything else is a download failure, so a blocked
+    media url is not reported to the user as a private video.
+    """
     lowered = message.lower()
     if any(hint in lowered for hint in _INVALID_URL_HINTS):
         return InvalidURLError
     if any(hint in lowered for hint in _UNAVAILABLE_HINTS):
         return VideoUnavailableError
-    return VideoUnavailableError
+    return DownloadFailedError
 
 
 def lang_from_stream_id(audio_stream_id: str | None) -> str | None:

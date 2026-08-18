@@ -71,14 +71,24 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
   const nothingToGenerate =
     effectiveTranscribeMode === 'existing' && effectiveTranslateMode === 'existing'
 
-  const summary = [
+  // A transcript-only run has no target, so the target language is neither
+  // asked for nor allowed to block submission.
+  const transcribeOnly = effectiveTranslateMode === 'none'
+  const sameLanguage = !transcribeOnly && sourceLang === targetLang
+
+  const transcriptClause =
     effectiveTranscribeMode === 'whisper'
       ? `Transcribe the ${languageName(sourceLang)} audio with Whisper`
-      : `Reuse the published ${languageName(sourceLang)} caption`,
-    effectiveTranslateMode === 'llm'
-      ? `translate to ${languageName(targetLang)} with an LLM`
-      : `reuse the published ${languageName(targetLang)} caption`,
-  ].join(', then ')
+      : `Reuse the published ${languageName(sourceLang)} caption`
+
+  const summary = transcribeOnly
+    ? `${transcriptClause}, without translating`
+    : [
+        transcriptClause,
+        effectiveTranslateMode === 'llm'
+          ? `translate to ${languageName(targetLang)} with an LLM`
+          : `reuse the published ${languageName(targetLang)} caption`,
+      ].join(', then ')
 
   const options = languages ?? []
 
@@ -116,7 +126,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
 
         <Field className="w-52">
           <FieldLabel htmlFor="target-lang">Translate to</FieldLabel>
-          <Select value={targetLang} onValueChange={setTargetLang}>
+          <Select value={targetLang} onValueChange={setTargetLang} disabled={transcribeOnly}>
             <SelectTrigger id="target-lang">
               <SelectValue />
             </SelectTrigger>
@@ -130,7 +140,9 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
               </SelectGroup>
             </SelectContent>
           </Select>
-          <FieldDescription>Target language</FieldDescription>
+          <FieldDescription>
+            {transcribeOnly ? 'Not used, translation is skipped' : 'Target language'}
+          </FieldDescription>
         </Field>
       </div>
 
@@ -148,12 +160,14 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
         <p className="text-sm">{summary}.</p>
         <Button
           size="lg"
-          disabled={submitting || sourceLang === targetLang}
+          disabled={submitting || sameLanguage}
           onClick={() =>
             onSubmit({
               audio_stream_id: audioStreamId,
               source_lang: sourceLang,
-              target_lang: targetLang,
+              // target_lang is not nullable, so a transcript-only job stores
+              // its own source language rather than a target it never produces.
+              target_lang: transcribeOnly ? sourceLang : targetLang,
               transcribe_mode: effectiveTranscribeMode,
               translate_mode: effectiveTranslateMode,
             })
@@ -164,7 +178,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
         </Button>
       </div>
 
-      {sourceLang === targetLang ? (
+      {sameLanguage ? (
         <p className="text-sm text-destructive">
           Pick a target language different from the original.
         </p>

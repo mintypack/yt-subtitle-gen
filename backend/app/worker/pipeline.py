@@ -18,7 +18,7 @@ from app.events import bus
 from app.services import llm, transcription, translation, youtube
 from app.services.llm import LLMError
 from app.services.subtitles import Segment
-from app.services.youtube import InvalidURLError, VideoUnavailableError
+from app.services.youtube import DownloadFailedError, InvalidURLError, VideoUnavailableError
 from app.worker.queue import job_queue
 
 logger = logging.getLogger(__name__)
@@ -145,6 +145,10 @@ async def _generate(db, job) -> None:
 
 async def _translate_step(db, job, cfg, client, segments, texts, detected_lang) -> list[str] | None:
     """Produce the target language lines, or None when there is nothing to do."""
+    if job.translate_mode == "none":
+        # Transcript only, so the target language is ignored.
+        return None
+
     if job.translate_mode == "existing":
         _set_step(db, job, "translate")
         lang, kind = _existing_track(job.url, job.target_lang)
@@ -267,6 +271,8 @@ def _classify(exc: Exception) -> tuple[str, str]:
         return "url", str(exc)
     if isinstance(exc, VideoUnavailableError):
         return "private", str(exc)
+    if isinstance(exc, DownloadFailedError):
+        return "fetch", str(exc)
     if isinstance(exc, LLMError):
         return "translate", str(exc)
     if isinstance(exc, httpx.HTTPError):

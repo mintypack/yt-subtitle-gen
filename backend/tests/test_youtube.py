@@ -181,6 +181,19 @@ def test_unsupported_messages_map_to_invalid_url(message):
     assert youtube._error_for(message) is youtube.InvalidURLError
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+        "ERROR: [youtube] abc: Requested format is not available",
+        "something yt-dlp has never said before",
+    ],
+)
+def test_unrecognised_messages_map_to_download_failed(message):
+    """An unreadable video is not a private one, so it must not claim to be."""
+    assert youtube._error_for(message) is youtube.DownloadFailedError
+
+
 def test_inspect_builds_metadata_from_the_extractor(monkeypatch):
     monkeypatch.setattr(
         youtube,

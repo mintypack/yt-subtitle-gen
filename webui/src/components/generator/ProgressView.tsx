@@ -46,7 +46,8 @@ function label(step: JobStep, job: Job): string {
 export function ProgressView({ job }: { job: Job }) {
   const { data: settings } = useSettings()
 
-  const planned = new Set<JobStep>(['fetch', 'translate', 'build'])
+  const planned = new Set<JobStep>(['fetch', 'build'])
+  if (job.translate_mode !== 'none') planned.add('translate')
   if (job.transcribe_mode === 'whisper') {
     planned.add('transcribe')
     if (settings?.transcription.word_alignment !== false) planned.add('align')

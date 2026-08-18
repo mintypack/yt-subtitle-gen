@@ -51,8 +51,14 @@ export function JobCard({ job, onRegenerate, onDelete, onCancel, busy }: Props) 
         </p>
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           <Badge variant="outline">{languageBadge(job.source_lang)}</Badge>
-          <ArrowRightIcon className="size-3 text-muted-foreground" />
-          <Badge>{languageBadge(job.target_lang)}</Badge>
+          {job.translate_mode === 'none' ? (
+            <Badge variant="secondary">Transcript only</Badge>
+          ) : (
+            <>
+              <ArrowRightIcon className="size-3 text-muted-foreground" />
+              <Badge>{languageBadge(job.target_lang)}</Badge>
+            </>
+          )}
           {job.tracks
             .filter((track) => track.kind === 'generated')
             .map((track) => (

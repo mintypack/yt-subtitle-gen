@@ -9,7 +9,7 @@ from app.events import bus
 from app.schemas.job import JobCreate
 from app.services.llm import LLMError
 from app.services.subtitles import Segment
-from app.services.youtube import InvalidURLError, VideoUnavailableError
+from app.services.youtube import DownloadFailedError, InvalidURLError, VideoUnavailableError
 from app.worker import pipeline
 from app.worker.queue import job_queue
 
@@ -61,6 +61,7 @@ def test_align_texts_leaves_uncovered_cues_empty():
     [
         (InvalidURLError("bad link"), "url"),
         (VideoUnavailableError("private"), "private"),
+        (DownloadFailedError("403"), "fetch"),
         (LLMError("no key"), "translate"),
         (httpx.ConnectError("down"), "network"),
         (RuntimeError("CUDA out of memory"), "transcribe"),
@@ -221,6 +222,49 @@ def test_run_job_skips_translation_when_the_target_matches_the_source(db, video,
     done = reload(db, job.id)
     assert [t.track_id for t in done.tracks] == ["wh-en"]
     assert fake_services["translate"] == []
+
+
+def test_run_job_produces_only_the_transcript_when_translation_is_skipped(
+    db, video, fake_services
+):
+    job = make_job(db, video, translate_mode="none")
+
+    run(pipeline.run_job(job.id))
+
+    done = reload(db, job.id)
+    assert done.status == "done"
+    assert [t.track_id for t in done.tracks] == ["wh-en"]
+    assert [c.text for c in done.cues] == [{"wh-en": "hello"}, {"wh-en": "there"}]
+    assert fake_services["translate"] == []
+
+
+def test_run_job_never_reaches_the_translate_step_when_translation_is_skipped(
+    db, video, fake_services
+):
+    job = make_job(db, video, translate_mode="none")
+
+    async def scenario():
+        stream = bus.subscribe(job.id)
+        await pipeline.run_job(job.id)
+        seen = []
+        while not stream.empty():
+            seen.append(stream.get_nowait())
+        return seen
+
+    events = run(scenario())
+
+    assert "translate" not in [e.get("step") for e in events]
+
+
+def test_run_job_skips_the_review_pass_when_translation_is_skipped(db, video, fake_services):
+    from app.schemas.settings import SettingsIn, TranslationSettings
+
+    crud.save_settings(db, SettingsIn(translation=TranslationSettings(review_pass=True)))
+    job = make_job(db, video, translate_mode="none")
+
+    run(pipeline.run_job(job.id))
+
+    assert fake_services["review"] == []
 
 
 def test_run_job_runs_the_review_pass_when_enabled(db, video, fake_services):

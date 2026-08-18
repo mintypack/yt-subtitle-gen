@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from app.schemas.video import VideoMetadata
 
 TranscribeMode = Literal["whisper", "existing"]
-TranslateMode = Literal["llm", "existing"]
+TranslateMode = Literal["llm", "existing", "none"]
 JobStatus = Literal["queued", "running", "done", "failed", "canceled"]
 JobStep = Literal["fetch", "transcribe", "align", "verify", "translate", "review", "build"]
 
@@ -85,6 +85,7 @@ class JobSummary(BaseModel):
     duration_ms: int | None = None
     source_lang: str
     target_lang: str
+    translate_mode: str
     status: str
     created_at: datetime
     tracks: list[TrackOut] = Field(default_factory=list)
@@ -165,6 +166,7 @@ def to_job_summary(job) -> JobSummary:
         duration_ms=job.duration_ms,
         source_lang=job.source_lang,
         target_lang=job.target_lang,
+        translate_mode=job.translate_mode,
         status=job.status,
         created_at=job.created_at,
         tracks=tracks_of(job),

@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -9,6 +10,17 @@ from app.config import settings
 from app.db.session import init_db
 from app.worker import pipeline
 from app.worker.queue import job_queue
+
+
+# uvicorn only configures its own loggers, so without a handler on the root
+# logger everything the app logs is dropped and a failed job leaves no trace
+# outside its database row.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+# httpx logs a line per request, which is one per translation batch.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @asynccontextmanager

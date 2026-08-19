@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 
 const ORDER: JobStep[] = [
   'fetch',
+  'isolate',
   'transcribe',
   'align',
   'verify',
@@ -24,6 +25,8 @@ function label(step: JobStep, job: Job): string {
       return job.transcribe_mode === 'whisper'
         ? 'Fetching audio'
         : 'Fetching the published caption'
+    case 'isolate':
+      return 'Isolating vocals'
     case 'transcribe':
       return job.transcribe_mode === 'whisper'
         ? 'Transcribing audio'
@@ -50,6 +53,7 @@ export function ProgressView({ job }: { job: Job }) {
   if (job.translate_mode !== 'none') planned.add('translate')
   if (job.transcribe_mode === 'whisper') {
     planned.add('transcribe')
+    if (settings?.transcription.isolate_vocals) planned.add('isolate')
     if (settings?.transcription.word_alignment !== false) planned.add('align')
     if (settings?.transcription.verify_with_api) planned.add('verify')
   }

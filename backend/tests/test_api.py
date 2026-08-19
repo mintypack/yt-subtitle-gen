@@ -480,3 +480,64 @@ def test_delete_keeps_audio_another_job_still_uses(client, db, video):
     assert cached.exists()
     assert client.delete(f"/api/jobs/{keeper.id}").status_code == 204
     assert not cached.exists()
+
+
+# Step validation
+
+
+def test_job_out_accepts_every_step_the_pipeline_can_emit(db, video):
+    from typing import get_args
+
+    from app.schemas.job import JobStep, to_job_out
+
+    job = make_job(db, video)
+    for step in get_args(JobStep):
+        job.step = step
+        assert to_job_out(job).step == step
+
+
+def test_job_out_rejects_a_step_that_is_not_declared(db, video):
+    from pydantic import ValidationError
+
+    from app.schemas.job import to_job_out
+
+    job = make_job(db, video)
+    job.step = "not-a-step"
+
+    with pytest.raises(ValidationError):
+        to_job_out(job)
+
+
+def test_job_out_accepts_every_status_the_backend_can_set(db, video):
+    from typing import get_args
+
+    from app.schemas.job import JobStatus, to_job_out
+
+    job = make_job(db, video)
+    for status in get_args(JobStatus):
+        job.status = status
+        assert to_job_out(job).status == status
+
+
+def test_job_out_rejects_a_status_that_is_not_declared(db, video):
+    from pydantic import ValidationError
+
+    from app.schemas.job import to_job_out
+
+    job = make_job(db, video)
+    job.status = "not-a-status"
+
+    with pytest.raises(ValidationError):
+        to_job_out(job)
+
+
+def test_job_summary_rejects_a_status_that_is_not_declared(db, video):
+    from pydantic import ValidationError
+
+    from app.schemas.job import to_job_summary
+
+    job = make_job(db, video)
+    job.status = "not-a-status"
+
+    with pytest.raises(ValidationError):
+        to_job_summary(job)

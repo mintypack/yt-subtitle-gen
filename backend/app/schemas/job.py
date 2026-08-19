@@ -12,7 +12,7 @@ from app.schemas.video import VideoMetadata
 TranscribeMode = Literal["whisper", "existing"]
 TranslateMode = Literal["llm", "existing", "none"]
 JobStatus = Literal["queued", "running", "done", "failed", "canceled"]
-JobStep = Literal["fetch", "transcribe", "align", "verify", "translate", "review", "build"]
+JobStep = Literal["fetch", "isolate", "transcribe", "align", "verify", "translate", "review", "build"]
 
 
 class JobCreate(BaseModel):
@@ -34,7 +34,7 @@ class JobError(BaseModel):
     code: str
     message: str
     detail: str | None = None
-    step: str | None = None
+    step: JobStep | None = None
 
 
 class TrackOut(BaseModel):
@@ -65,8 +65,8 @@ class JobOut(BaseModel):
     target_lang: str
     transcribe_mode: str
     translate_mode: str
-    status: str
-    step: str | None = None
+    status: JobStatus
+    step: JobStep | None = None
     progress: Progress
     error: JobError | None = None
     created_at: datetime
@@ -86,7 +86,7 @@ class JobSummary(BaseModel):
     source_lang: str
     target_lang: str
     translate_mode: str
-    status: str
+    status: JobStatus
     created_at: datetime
     tracks: list[TrackOut] = Field(default_factory=list)
 

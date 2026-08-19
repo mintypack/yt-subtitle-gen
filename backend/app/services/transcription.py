@@ -188,6 +188,8 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
     if isolate_vocals:
         from app.services.separate import isolate_vocals as run_demucs
 
+        if on_step:
+            on_step("isolate")
         print("Isolating vocals with Demucs")
         vocals_path = run_demucs(audio_path, device=device)
         try:

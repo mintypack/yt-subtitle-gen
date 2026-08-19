@@ -7,6 +7,7 @@ export type TranslateMode = 'llm' | 'existing' | 'none'
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'canceled'
 export type JobStep =
   | 'fetch'
+  | 'isolate'
   | 'transcribe'
   | 'align'
   | 'verify'

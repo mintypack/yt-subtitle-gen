@@ -288,3 +288,63 @@ def test_lang_from_stream_id_reads_the_language(stream_id, lang):
 @pytest.mark.parametrize("stream_id", [None, "", "und-orig", "orig"])
 def test_lang_from_stream_id_returns_none_when_the_language_is_unknown(stream_id):
     assert youtube.lang_from_stream_id(stream_id) is None
+
+
+# Audio cache
+
+
+def test_audio_cache_path_keys_on_the_stream(tmp_path):
+    en = youtube.audio_cache_path(tmp_path, "mT86JXY6oEw", "en-US-orig")
+    ja = youtube.audio_cache_path(tmp_path, "mT86JXY6oEw", "ja-dub")
+
+    assert en != ja
+    assert en.name == "mT86JXY6oEw.en-US-orig.m4a"
+    assert ja.name == "mT86JXY6oEw.ja-dub.m4a"
+
+
+def test_audio_cache_path_names_the_default_stream_best(tmp_path):
+    path = youtube.audio_cache_path(tmp_path, "mT86JXY6oEw", None)
+
+    assert path.name == "mT86JXY6oEw.best.m4a"
+
+
+def test_audio_cache_path_keeps_the_stream_id_inside_one_filename(tmp_path):
+    path = youtube.audio_cache_path(tmp_path, "mT86JXY6oEw", "../../etc/passwd")
+
+    assert path.parent == tmp_path
+    assert "/" not in path.name
+
+
+def test_download_audio_reuses_a_cached_file(tmp_path, monkeypatch):
+    import yt_dlp
+
+    def explode(*args, **kwargs):
+        raise AssertionError("yt-dlp must not run on a cache hit")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", explode)
+    cached = youtube.audio_cache_path(tmp_path, "dQw4w9WgXcQ", "en-orig")
+    cached.write_bytes(b"audio")
+
+    got = youtube.download_audio(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path, "en-orig"
+    )
+
+    assert got == cached
+
+
+def test_download_audio_redownloads_an_empty_cached_file(tmp_path, monkeypatch):
+    import yt_dlp
+
+    class Sentinel(Exception):
+        pass
+
+    def explode(*args, **kwargs):
+        raise Sentinel
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", explode)
+    youtube.audio_cache_path(tmp_path, "dQw4w9WgXcQ", "en-orig").write_bytes(b"")
+
+    with pytest.raises(Sentinel):
+        youtube.download_audio(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path, "en-orig"
+        )

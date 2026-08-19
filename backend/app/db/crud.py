@@ -200,6 +200,16 @@ def count_cues(db: Session, job_id: str) -> int:
     return db.scalar(select(func.count()).select_from(Cue).where(Cue.job_id == job_id)) or 0
 
 
+def has_job_for_audio(db: Session, video_id: str, audio_stream_id: str | None) -> bool:
+    """Whether any job still uses one video's audio for one stream."""
+    stmt = (
+        select(Job.id)
+        .where(Job.video_id == video_id, Job.audio_stream_id == audio_stream_id)
+        .limit(1)
+    )
+    return db.execute(stmt).first() is not None
+
+
 def delete_job(db: Session, job_id: str) -> bool:
     job = db.get(Job, job_id)
     if job is None:

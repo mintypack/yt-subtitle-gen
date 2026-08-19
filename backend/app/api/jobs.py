@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError
+from app.config import settings
 from app.db import crud
 from app.db.session import get_db
 from app.events import bus
@@ -101,8 +102,15 @@ def regenerate_job(job_id: str, db: Session = Depends(get_db)) -> JobOut:
 
 @router.delete("/{job_id}", status_code=204)
 def delete_job(job_id: str, db: Session = Depends(get_db)) -> Response:
-    if not crud.delete_job(db, job_id):
-        raise ApiError(404, "not_found", "No job with that id.")
+    job = _require(db, job_id)
+    # Read the audio identity before the row goes, and drop the file only once
+    # no other job is using it.
+    video_id, audio_stream_id = job.video_id, job.audio_stream_id
+    crud.delete_job(db, job_id)
+    if not crud.has_job_for_audio(db, video_id, audio_stream_id):
+        youtube.audio_cache_path(settings.audio_dir, video_id, audio_stream_id).unlink(
+            missing_ok=True
+        )
     return Response(status_code=204)
 
 

@@ -105,7 +105,7 @@ def inspect(url: str) -> VideoMetadata:
 
 
 def download_audio(url: str, dest_dir: Path, audio_stream_id: str | None = None) -> Path:
-    """Download one audio stream and return the file it landed in.
+    """Return one audio stream on disk, downloading it only if it is missing.
 
     Args:
         url: The video link.
@@ -117,16 +117,27 @@ def download_audio(url: str, dest_dir: Path, audio_stream_id: str | None = None)
         Path to the downloaded m4a file.
 
     Raises:
+        InvalidURLError: The link is not a recognised YouTube video link.
         DownloadFailedError: The audio could not be downloaded.
         VideoUnavailableError: The video is private, removed or age gated.
     """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    video_id = video_id_from_url(url)
+    if video_id is None:
+        raise InvalidURLError("That does not look like a valid YouTube link.")
+
+    # An empty file is the leftover of a run that died mid-conversion.
+    cached = audio_cache_path(dest_dir, video_id, audio_stream_id)
+    if cached.exists() and cached.stat().st_size > 0:
+        return cached
+
     from yt_dlp import YoutubeDL
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
     opts = {
         **_BASE_OPTS,
         "format": _audio_format_selector(audio_stream_id),
-        "outtmpl": str(dest_dir / "%(id)s.%(ext)s"),
+        "outtmpl": str(dest_dir / f"%(id)s.{_stream_key(audio_stream_id)}.%(ext)s"),
         "postprocessors": [
             {"key": "FFmpegExtractAudio", "preferredcodec": "m4a", "preferredquality": "0"}
         ],
@@ -134,7 +145,7 @@ def download_audio(url: str, dest_dir: Path, audio_stream_id: str | None = None)
     with YoutubeDL(opts) as ytdl:
         info = _guard(lambda: ytdl.extract_info(url, download=True))
 
-    path = dest_dir / f"{info['id']}.m4a"
+    path = audio_cache_path(dest_dir, info["id"], audio_stream_id)
     if not path.exists():
         raise DownloadFailedError(f"Audio download produced no file for {info['id']}.")
     return path
@@ -225,6 +236,27 @@ def lang_from_stream_id(audio_stream_id: str | None) -> str | None:
         return None
     lang = audio_stream_id.rsplit("-", 1)[0]
     return lang if lang and lang != "und" else None
+
+
+# Stream ids reach the filesystem as part of a filename, so anything that is
+# not plainly safe there is folded away.
+_UNSAFE_IN_NAME = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def _stream_key(audio_stream_id: str | None) -> str:
+    """Filename-safe form of a stream id; "best" stands in for no id."""
+    if not audio_stream_id:
+        return "best"
+    return _UNSAFE_IN_NAME.sub("_", audio_stream_id)
+
+
+def audio_cache_path(dest_dir: Path, video_id: str, audio_stream_id: str | None) -> Path:
+    """Where one video's audio for one stream is kept.
+
+    The stream belongs in the name because a video's dubs are different audio
+    under one video id.
+    """
+    return dest_dir / f"{video_id}.{_stream_key(audio_stream_id)}.m4a"
 
 
 def _audio_format_selector(audio_stream_id: str | None) -> str:

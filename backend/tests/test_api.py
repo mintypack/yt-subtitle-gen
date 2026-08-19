@@ -451,3 +451,32 @@ def test_languages_returns_the_picker_list(client):
     codes = [item["code"] for item in body]
     assert "en" in codes and "ja" in codes
     assert all(item["name"] for item in body)
+
+
+def test_delete_prunes_the_cached_audio(client, db, video):
+    from app.config import settings
+    from app.services.youtube import audio_cache_path
+
+    job = finished_job(db, video, audio_stream_id="en-orig")
+    cached = audio_cache_path(settings.audio_dir, video.video_id, "en-orig")
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(b"audio")
+
+    assert client.delete(f"/api/jobs/{job.id}").status_code == 204
+    assert not cached.exists()
+
+
+def test_delete_keeps_audio_another_job_still_uses(client, db, video):
+    from app.config import settings
+    from app.services.youtube import audio_cache_path
+
+    doomed = finished_job(db, video, audio_stream_id="en-orig", target_lang="es")
+    keeper = finished_job(db, video, audio_stream_id="en-orig", target_lang="ja")
+    cached = audio_cache_path(settings.audio_dir, video.video_id, "en-orig")
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(b"audio")
+
+    assert client.delete(f"/api/jobs/{doomed.id}").status_code == 204
+    assert cached.exists()
+    assert client.delete(f"/api/jobs/{keeper.id}").status_code == 204
+    assert not cached.exists()

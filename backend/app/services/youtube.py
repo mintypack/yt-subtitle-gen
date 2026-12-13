@@ -184,10 +184,6 @@ _BASE_OPTS = {
     # YouTube needs a JS runtime to solve the player challenge. yt-dlp wants node
     # 22 or newer plus the solver script from yt-dlp-ejs; the image carries both.
     "js_runtimes": {"node": {}},
-    # The clients yt-dlp picks by default fall back to android vr, whose media
-    # urls answer 403. web_embedded is the client whose audio formats still
-    # download once the player challenge is solved.
-    "extractor_args": {"youtube": {"player_client": ["web_embedded"]}},
 }
 
 

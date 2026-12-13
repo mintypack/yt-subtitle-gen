@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isYouTubeUrl } from './youtube'
+import { isYouTubeUrl, watchUrl } from './youtube'
 
 describe('isYouTubeUrl', () => {
   it.each([
@@ -23,5 +23,11 @@ describe('isYouTubeUrl', () => {
     'https://notyoutube.com/watch?v=dQw4w9WgXcQ',
   ])('rejects %s', (url) => {
     expect(isYouTubeUrl(url)).toBe(false)
+  })
+})
+
+describe('watchUrl', () => {
+  it('builds the watch page link for a video id', () => {
+    expect(watchUrl('0ZeYU3wL7Eg')).toBe('https://www.youtube.com/watch?v=0ZeYU3wL7Eg')
   })
 })

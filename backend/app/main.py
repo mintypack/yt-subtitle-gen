@@ -7,7 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import jobs, meta, settings as settings_api, videos
 from app.api.errors import install_handlers
 from app.config import settings
-from app.db.session import init_db
+from app.db import crud
+from app.db.session import SessionLocal, init_db
 from app.worker import pipeline
 from app.worker.queue import job_queue
 
@@ -27,6 +28,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 async def lifespan(app: FastAPI):
     """Create the tables and run the job worker for as long as the app lives."""
     init_db()
+    with SessionLocal() as db:
+        crud.fail_interrupted(db)
     settings.make_dirs()
     job_queue.runner = pipeline.run_job
     job_queue.start()

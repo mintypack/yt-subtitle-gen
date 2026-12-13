@@ -188,3 +188,20 @@ def test_save_settings_replaces_the_api_key_when_given(db):
     crud.save_settings(db, SettingsIn(llm=LLMSettingsIn(api_key="new")))
 
     assert crud.get_settings(db).llm.api_key == "new"
+
+
+def test_fail_interrupted_marks_live_jobs_failed(db, video):
+    queued = crud.create_job(db, video, params())
+    running = crud.create_job(db, video, params())
+    crud.set_status(db, running, "running", step="transcribe")
+    finished = crud.create_job(db, video, params())
+    crud.set_status(db, finished, "done", step="build")
+
+    assert crud.fail_interrupted(db) == 2
+
+    for job in (queued, running):
+        db.refresh(job)
+        assert job.status == "failed"
+        assert job.error_code == "interrupted"
+    db.refresh(finished)
+    assert finished.status == "done"

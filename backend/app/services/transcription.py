@@ -9,6 +9,8 @@ from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 
+import numpy as np
+
 from app.services.subtitles import Segment, write_srt
 
 # cuBLAS must be loaded before cuDNN because cuDNN links against it.
@@ -64,6 +66,59 @@ _CLOSING_PUNCT = "」』”’\"')）〕］】》"
 def _ends_sentence(text: str) -> bool:
     """Return whether text ends with sentence punctuation, ignoring closing quotes."""
     return text.strip().rstrip(_CLOSING_PUNCT).endswith(_SENT_END)
+
+
+_FRAMES_PER_S = 100  # energy is measured in 10 ms frames
+
+
+def tighten_words(segments: list[dict], audio: np.ndarray, sample_rate: int = 16000,
+                  max_word_s: float = 1.0) -> list[dict]:
+    """Shrink words that forced alignment stretched across a silence.
+
+    Alignment must place every character inside Whisper's segment, so a
+    character next to a pause or music can absorb seconds of it, before or
+    after the sound. The aligned spans are contiguous, so their gaps cannot
+    tell which side was absorbed; the audio can. Each word longer than
+    max_word_s is moved to the max_word_s window inside its span that holds
+    the most energy.
+
+    Args:
+        segments: result["segments"] from whisperx.align.
+        audio: The mono audio Whisper heard.
+        sample_rate: Rate of audio in Hz.
+        max_word_s: Longest a single word may last; 0 or less turns this off.
+
+    Returns:
+        New segment dicts; the input is left unchanged.
+    """
+    if max_word_s <= 0:
+        return segments
+
+    hop = sample_rate // _FRAMES_PER_S
+    usable = len(audio) // hop * hop
+    frames = np.asarray(audio[:usable], dtype=np.float64).reshape(-1, hop)
+    energy = np.sqrt(np.mean(frames ** 2, axis=1))
+    window = max(1, round(max_word_s * _FRAMES_PER_S))
+
+    out = []
+    for seg in segments:
+        words = []
+        for w in seg.get("words") or []:
+            w = dict(w)
+            start, end = w.get("start"), w.get("end")
+            if start is not None and end is not None and end - start > max_word_s:
+                first = max(0, int(start * _FRAMES_PER_S))
+                last = min(len(energy), int(np.ceil(end * _FRAMES_PER_S)))
+                if last - first > window:
+                    sums = np.convolve(energy[first:last], np.ones(window), mode="valid")
+                    best = first + int(np.argmax(sums))
+                    w["start"] = best / _FRAMES_PER_S
+                    w["end"] = (best + window) / _FRAMES_PER_S
+                else:
+                    w["end"] = start + max_word_s
+            words.append(w)
+        out.append({**seg, "words": words} if "words" in seg else dict(seg))
+    return out
 
 
 def resegment(wx_segments: list[dict], language: str, max_gap: float = 0.7,
@@ -126,19 +181,25 @@ def resegment(wx_segments: list[dict], language: str, max_gap: float = 0.7,
                 cur_text = sep.join(x["word"].strip() for x in buf)
                 # Get start time of the first word in the cue (should be the first word in the segment)
                 cur_start = next((x["start"] for x in buf if x.get("start") is not None), None)
-                # Duration of the cue so far
-                cur_dur = (prev["end"] - cur_start
-                           if cur_start is not None and prev.get("end") is not None else 0.0)
+                # Duration of the cue if this word joined it
+                last_end = w.get("end") if w.get("end") is not None else prev.get("end")
+                cur_dur = (last_end - cur_start
+                           if cur_start is not None and last_end is not None else 0.0)
                 ends_sentence = _ends_sentence(prev["word"])
                 speaker_changed = bool(w.get("speaker") and buf[0].get("speaker")
                                        and w["speaker"] != buf[0]["speaker"])
                 # Break on silence gap, sentence end, speaker change, or character/duration cap
                 if (gap > max_gap or ends_sentence or speaker_changed
-                        or len(cur_text) >= max_chars or cur_dur >= max_dur):
+                        or len(cur_text) >= max_chars or cur_dur > max_dur):
                     flush()
             buf.append(w)
 
     flush()
+
+    # A cue never stays on screen past the start of the next one.
+    for cue, nxt in zip(cues, cues[1:]):
+        if cue.end > nxt.start > cue.start:
+            cue.end = nxt.start
     return cues
 
 
@@ -149,6 +210,8 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
                max_speakers: int | None = None,
                isolate_vocals: bool = False,
                word_alignment: bool = True,
+               chunk_size: int = 5,
+               max_word_s: float = 1.0,
                on_step: "Callable[[str], None] | None" = None) -> tuple[list[Segment], str]:
     """Transcribe audio into word-timed, optionally speaker-labelled Segments.
 
@@ -168,6 +231,9 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
         isolate_vocals: Whether to run Demucs vocal isolation before ASR. Helps
             on music- or noise-heavy audio; leave off for clean speech to save time.
         word_alignment: Whether to run forced alignment for word-level timings.
+        chunk_size: Longest stretch of audio, in seconds, Whisper hears as one
+            segment.
+        max_word_s: Longest a single aligned word may last; see tighten_words.
             Turning it off keeps the coarse Whisper segments.
         on_step: Called with the name of each stage as it starts, so a caller
             can report progress.
@@ -207,7 +273,7 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
         model = whisperx.load_model(model_size, device, compute_type=compute_type, language=language)
     else:
         model = whisperx.load_model(model_size, device, compute_type=compute_type)
-    result = model.transcribe(audio, batch_size=16)
+    result = model.transcribe(audio, batch_size=16, chunk_size=chunk_size)
     language = result["language"]
 
     # Word-level timestamps via forced alignment
@@ -217,6 +283,7 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
         align_model, metadata = whisperx.load_align_model(language_code=language, device=device)
         result = whisperx.align(result["segments"], align_model, metadata, audio, device,
                                 return_char_alignments=False)
+        result["segments"] = tighten_words(result["segments"], audio, max_word_s=max_word_s)
 
     # Speaker labels
     if diarize:

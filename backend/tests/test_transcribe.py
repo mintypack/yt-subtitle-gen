@@ -145,3 +145,84 @@ def test_transcribe_skips_the_isolate_step_when_demucs_is_off(tmp_path, monkeypa
         )
 
     assert calls == ["load_audio"]
+
+
+# Stretched words and cue limits
+
+import numpy as np
+
+from app.services.transcription import tighten_words
+
+RATE = 16000
+
+
+def audio_with_burst(total_s, burst_start, burst_end):
+    audio = np.zeros(int(total_s * RATE), dtype=np.float32)
+    t = np.arange(int((burst_end - burst_start) * RATE)) / RATE
+    audio[int(burst_start * RATE):int(burst_start * RATE) + len(t)] = 0.5 * np.sin(2 * np.pi * 300 * t)
+    return audio
+
+
+def only_word(segments):
+    return segments[0]["words"][0]
+
+
+def test_a_stretched_word_moves_to_its_sound_at_the_start_of_its_span():
+    audio = audio_with_burst(30, 10.2, 10.8)
+    out = only_word(tighten_words([seg([word("帰", 10.0, 25.0)])], audio, max_word_s=1.0))
+    assert 10.0 <= out["start"] <= 10.2
+    assert 10.8 <= out["end"] <= 11.0
+
+
+def test_a_stretched_word_moves_to_its_sound_at_the_end_of_its_span():
+    audio = audio_with_burst(30, 24.0, 24.6)
+    out = only_word(tighten_words([seg([word("帰", 10.0, 25.0)])], audio, max_word_s=1.0))
+    assert 23.6 <= out["start"] <= 24.0
+    assert 24.6 <= out["end"] <= 25.0
+
+
+def test_words_within_the_cap_are_unchanged():
+    audio = audio_with_burst(5, 1.0, 1.5)
+    segments = [seg([word("a", 1.0, 1.5)])]
+    assert tighten_words(segments, audio, max_word_s=1.0) == segments
+
+
+def test_words_without_timing_are_unchanged():
+    audio = audio_with_burst(5, 1.0, 1.5)
+    segments = [seg([{"word": "a"}])]
+    assert tighten_words(segments, audio, max_word_s=1.0) == segments
+
+
+def test_tighten_words_does_not_mutate_its_input():
+    audio = audio_with_burst(30, 10.2, 10.8)
+    segments = [seg([word("帰", 10.0, 25.0)])]
+    tighten_words(segments, audio, max_word_s=1.0)
+    assert segments[0]["words"][0]["end"] == 25.0
+
+
+def test_a_word_at_the_start_of_the_audio_is_capped():
+    audio = audio_with_burst(20, 0.1, 0.5)
+    out = only_word(tighten_words([seg([word("a", 0.0, 20.0)])], audio, max_word_s=1.0))
+    assert out["start"] >= 0.0
+    assert out["end"] <= 1.1
+
+
+def test_a_word_running_past_the_audio_is_capped():
+    audio = audio_with_burst(10, 9.5, 9.9)
+    out = only_word(tighten_words([seg([word("a", 5.0, 12.0)])], audio, max_word_s=1.0))
+    assert out["end"] - out["start"] <= 1.0 + 1e-6
+    assert out["start"] >= 8.9
+
+
+def test_max_dur_counts_the_next_word():
+    words = [word("a", 0.0, 2.0), word("b", 2.0, 4.0), word("c", 4.0, 5.9), word("d", 5.9, 6.4)]
+    cues = resegment([seg(words)], "en", max_dur=6.0)
+    assert len(cues) == 2
+    assert all(c.end - c.start <= 6.0 for c in cues)
+
+
+def test_cues_do_not_overlap():
+    words = [word("a.", 0.0, 2.0), word("b", 1.5, 3.0)]
+    cues = resegment([seg(words)], "en")
+    assert len(cues) == 2
+    assert cues[0].end <= cues[1].start

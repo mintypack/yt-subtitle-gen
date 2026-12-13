@@ -184,3 +184,23 @@ def test_requeueing_a_job_clears_an_earlier_cancel():
     run(scenario())
 
     assert ran == ["a"]
+
+
+def test_cancel_then_requeue_runs_the_job_once():
+    ran = []
+
+    async def runner(job_id):
+        ran.append(job_id)
+
+    async def scenario():
+        queue = JobQueue(runner)
+        queue.enqueue("a")
+        queue.cancel("a")
+        queue.enqueue("a")
+        queue.start()
+        await queue.join()
+        await queue.stop()
+
+    run(scenario())
+
+    assert ran == ["a"]

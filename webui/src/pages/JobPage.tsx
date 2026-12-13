@@ -1,14 +1,17 @@
 import { Link, useParams } from 'react-router'
-import { ArrowLeftIcon } from 'lucide-react'
+import { ArrowLeftIcon, ExternalLinkIcon, RotateCwIcon } from 'lucide-react'
 import { ErrorCard } from '@/components/generator/ErrorCard'
 import { ProgressView } from '@/components/generator/ProgressView'
 import { VideoCard } from '@/components/generator/VideoCard'
 import { ResultsView } from '@/components/results/ResultsView'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useJob, useRegenerateJob } from '@/hooks/useJobs'
 import { useJobEvents } from '@/hooks/useJobEvents'
+import { canceledWithoutResult, hasResult, rerunNotice } from '@/lib/job'
+import { watchUrl } from '@/lib/youtube'
 
 export function JobPage() {
   const { id } = useParams<{ id: string }>()
@@ -40,12 +43,20 @@ export function JobPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <Button variant="ghost" size="sm" asChild className="w-fit">
-        <Link to="/history">
-          <ArrowLeftIcon data-icon="inline-start" />
-          Back to history
-        </Link>
-      </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Button variant="ghost" size="sm" asChild className="w-fit">
+          <Link to="/history">
+            <ArrowLeftIcon data-icon="inline-start" />
+            Back to history
+          </Link>
+        </Button>
+        <Button variant="outline" size="sm" asChild>
+          <a href={watchUrl(job.video.video_id)} target="_blank" rel="noreferrer">
+            <ExternalLinkIcon data-icon="inline-start" />
+            Open on YouTube
+          </a>
+        </Button>
+      </div>
 
       <VideoCard video={job.video} />
 
@@ -60,7 +71,28 @@ export function JobPage() {
         />
       ) : null}
 
-      {job.status === 'done' ? <ResultsView job={job} /> : null}
+      {canceledWithoutResult(job) ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>Job canceled</EmptyTitle>
+            <EmptyDescription>Regenerate to make subtitles for this video.</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button size="sm" disabled={regenerate.isPending} onClick={() => regenerate.mutate(job.id)}>
+              <RotateCwIcon data-icon="inline-start" />
+              Regenerate
+            </Button>
+          </EmptyContent>
+        </Empty>
+      ) : null}
+
+      {rerunNotice(job) ? (
+        <Alert>
+          <AlertDescription>{rerunNotice(job)}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {hasResult(job) ? <ResultsView job={job} /> : null}
     </div>
   )
 }

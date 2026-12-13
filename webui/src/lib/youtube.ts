@@ -21,3 +21,8 @@ export function isYouTubeUrl(value: string): boolean {
     return false
   }
 }
+
+/** The YouTube watch page for a video id. */
+export function watchUrl(videoId: string): string {
+  return `https://www.youtube.com/watch?v=${videoId}`
+}

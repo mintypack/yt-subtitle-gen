@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { ArrowRightIcon, RotateCwIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { ArrowRightIcon, ExternalLinkIcon, RotateCwIcon, Trash2Icon, XIcon } from 'lucide-react'
 import type { JobStatus, JobSummary } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { languageBadge } from '@/lib/lang'
 import { formatDuration, formatRelative } from '@/lib/time'
+import { watchUrl } from '@/lib/youtube'
 
 const STATUS: Record<JobStatus, { label: string; variant: 'success' | 'warning' | 'destructive' | 'secondary' }> = {
   done: { label: 'Done', variant: 'success' },
@@ -75,6 +76,12 @@ export function JobCard({ job, onRegenerate, onDelete, onCancel, busy }: Props) 
       </Badge>
 
       <div className="flex shrink-0 items-center gap-1">
+        <Button size="sm" variant="outline" asChild>
+          <a href={watchUrl(job.video_id)} target="_blank" rel="noreferrer">
+            <ExternalLinkIcon data-icon="inline-start" />
+            Open on YouTube
+          </a>
+        </Button>
         <Button size="sm" asChild>
           <Link to={`/job/${job.id}`}>{job.status === 'done' ? 'Open' : 'View'}</Link>
         </Button>

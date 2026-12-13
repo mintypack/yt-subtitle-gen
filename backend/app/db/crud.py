@@ -143,6 +143,23 @@ def set_error(
     return job
 
 
+def fail_interrupted(db: Session) -> int:
+    """Fail every job left queued or running by a backend that stopped.
+
+    The queue lives in memory, so such jobs would otherwise stay live forever
+    and could not be regenerated. Returns how many jobs were marked.
+    """
+    jobs = db.scalars(select(Job).where(Job.status.in_(("queued", "running")))).all()
+    for job in jobs:
+        set_error(
+            db,
+            job,
+            code="interrupted",
+            message="The backend stopped before this job finished. Regenerate to run it again.",
+        )
+    return len(jobs)
+
+
 def clear_error(db: Session, job: Job) -> Job:
     job.error_code = None
     job.error_message = None

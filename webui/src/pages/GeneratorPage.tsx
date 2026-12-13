@@ -9,6 +9,7 @@ import { ProgressView } from '@/components/generator/ProgressView'
 import { SeenBeforeBanner } from '@/components/generator/SeenBeforeBanner'
 import { VideoCard } from '@/components/generator/VideoCard'
 import { ResultsView } from '@/components/results/ResultsView'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -16,6 +17,7 @@ import { useCreateJob, useJob, useRegenerateJob } from '@/hooks/useJobs'
 import { useJobEvents } from '@/hooks/useJobEvents'
 import { useSettings } from '@/hooks/useSettings'
 import { useInspectVideo } from '@/hooks/useVideos'
+import { canceledWithoutResult, hasResult, rerunNotice } from '@/lib/job'
 import { isYouTubeUrl } from '@/lib/youtube'
 
 const STEPS = [
@@ -142,7 +144,7 @@ export function GeneratorPage() {
         />
       ) : null}
 
-      {job?.status === 'canceled' ? (
+      {job && canceledWithoutResult(job) ? (
         <Empty>
           <EmptyHeader>
             <EmptyTitle>Job canceled</EmptyTitle>
@@ -151,7 +153,13 @@ export function GeneratorPage() {
         </Empty>
       ) : null}
 
-      {job?.status === 'done' ? <ResultsView key={job.id} job={job} /> : null}
+      {job && rerunNotice(job) ? (
+        <Alert>
+          <AlertDescription>{rerunNotice(job)}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {job && hasResult(job) ? <ResultsView key={job.id} job={job} /> : null}
 
       {!url.trim() ? (
         <Empty className="border border-dashed border-border">

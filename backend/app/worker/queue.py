@@ -19,6 +19,8 @@ class JobQueue:
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._worker: asyncio.Task | None = None
         self._cancelled: set[str] = set()
+        # Ids waiting in the queue, so a job is never queued twice.
+        self._pending: set[str] = set()
 
     def start(self) -> None:
         """Start draining the queue. Does nothing if already running."""
@@ -37,8 +39,14 @@ class JobQueue:
         self._worker = None
 
     def enqueue(self, job_id: str) -> None:
-        """Add a job to the back of the queue, clearing any earlier cancel."""
+        """Add a job to the back of the queue, clearing any earlier cancel.
+
+        A job already waiting keeps its place instead of being queued again.
+        """
         self._cancelled.discard(job_id)
+        if job_id in self._pending:
+            return
+        self._pending.add(job_id)
         self._queue.put_nowait(job_id)
 
     def cancel(self, job_id: str) -> None:
@@ -60,6 +68,7 @@ class JobQueue:
         while True:
             job_id = await self._queue.get()
             try:
+                self._pending.discard(job_id)
                 if self.is_cancelled(job_id):
                     continue
                 self.current = job_id

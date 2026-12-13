@@ -37,6 +37,11 @@ updates:
       - "/webui"
     schedule:
       interval: "weekly"
+    # The backend image's Python must match the locked torch wheels and CI's
+    # python-version, so Python upgrades are done by hand together with those.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       base-images:
         patterns:

@@ -1,17 +1,29 @@
 import { CircleAlertIcon, CircleCheckIcon } from 'lucide-react'
 import type { CaptionTrack, TranscribeMode, TranslateMode } from '@/api/types'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldLabel } from '@/components/ui/field'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { languageName } from '@/lib/lang'
 import { cn } from '@/lib/utils'
 
-const ITEM = 'h-auto flex-1 flex-col items-start gap-0.5 px-3 py-2.5 text-left whitespace-normal'
+const ITEM =
+  'h-auto flex-1 flex-col items-start justify-start gap-0.5 px-3 py-2.5 text-left whitespace-normal'
 const SELECTED = 'data-[state=on]:border-primary data-[state=on]:bg-primary/10'
 
 interface Props {
   sourceLang: string
   targetLang: string
   captionTracks: CaptionTrack[]
+  captionLang: string | null
+  onCaptionLang: (lang: string) => void
   transcribeMode: TranscribeMode
   translateMode: TranslateMode
   onTranscribeMode: (mode: TranscribeMode) => void
@@ -49,6 +61,8 @@ export function PlanPicker({
   sourceLang,
   targetLang,
   captionTracks,
+  captionLang,
+  onCaptionLang,
   transcribeMode,
   translateMode,
   onTranscribeMode,
@@ -66,13 +80,15 @@ export function PlanPicker({
           <CardDescription>Original audio &middot; {languageName(sourceLang)}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          <FoundLine caption={sourceCaption} lang={sourceLang} />
+          {transcribeMode === 'whisper' && sourceLang !== 'auto' ? (
+            <FoundLine caption={sourceCaption} lang={sourceLang} />
+          ) : null}
           <ToggleGroup
             type="single"
             variant="outline"
             value={transcribeMode}
             onValueChange={(value) => value && onTranscribeMode(value as TranscribeMode)}
-            className="w-full"
+            className="w-full items-stretch"
           >
             <ToggleGroupItem value="whisper" className={cn(ITEM, SELECTED)}>
               <span className="font-medium">Transcribe with Whisper</span>
@@ -82,15 +98,34 @@ export function PlanPicker({
             </ToggleGroupItem>
             <ToggleGroupItem
               value="existing"
-              disabled={!sourceCaption}
+              disabled={captionTracks.length === 0}
               className={cn(ITEM, SELECTED)}
             >
               <span className="font-medium">Use YouTube caption</span>
               <span className="text-xs text-muted-foreground">
-                {sourceCaption ? 'instant, skips transcription' : 'none published'}
+                {captionTracks.length > 0 ? 'instant, skips transcription' : 'none published'}
               </span>
             </ToggleGroupItem>
           </ToggleGroup>
+          {transcribeMode === 'existing' && captionLang ? (
+            <Field>
+              <FieldLabel htmlFor="caption-lang">Caption</FieldLabel>
+              <Select value={captionLang} onValueChange={onCaptionLang}>
+                <SelectTrigger id="caption-lang">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {captionTracks.map((track) => (
+                      <SelectItem key={track.lang} value={track.lang}>
+                        {languageName(track.lang)} ({track.kind})
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -115,7 +150,7 @@ export function PlanPicker({
             variant="outline"
             value={translateMode}
             onValueChange={(value) => value && onTranslateMode(value as TranslateMode)}
-            className="w-full"
+            className="w-full items-stretch"
           >
             <ToggleGroupItem value="llm" className={cn(ITEM, SELECTED)}>
               <span className="font-medium">Translate with an LLM</span>

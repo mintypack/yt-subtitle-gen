@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { useLanguages } from '@/hooks/useSettings'
+import { defaultCaptionLang } from '@/lib/captions'
 import { languageName } from '@/lib/lang'
 import { PlanPicker } from './PlanPicker'
 import { TrackInventory } from './TrackInventory'
@@ -50,6 +51,11 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
     streamLang && streamLang !== 'und' ? streamLang : (video.detected_source_lang ?? 'auto')
   const sourceLang = langOverride ?? detectedLang
 
+  // The caption used as the transcript can be in any published language, not
+  // only the audio's, so it is chosen separately and only used in that mode.
+  const [captionPick, setCaptionPick] = useState<string | null>(null)
+  const captionLang = captionPick ?? defaultCaptionLang(video.caption_tracks, sourceLang)
+
   const preference = settings?.defaults.on_existing_captions ?? 'ask'
   const captionFor = (lang: string) => video.caption_tracks.find((track) => track.lang === lang)
   const preferExisting = (lang: string) =>
@@ -66,7 +72,9 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
   const effectiveTranslateMode: TranslateMode =
     translateMode === 'existing' && !captionFor(targetLang) ? 'llm' : translateMode
   const effectiveTranscribeMode: TranscribeMode =
-    transcribeMode === 'existing' && !captionFor(sourceLang) ? 'whisper' : transcribeMode
+    transcribeMode === 'existing' && !captionLang ? 'whisper' : transcribeMode
+  const transcriptLang =
+    effectiveTranscribeMode === 'existing' && captionLang ? captionLang : sourceLang
 
   const nothingToGenerate =
     effectiveTranscribeMode === 'existing' && effectiveTranslateMode === 'existing'
@@ -74,12 +82,12 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
   // A transcript-only run has no target, so the target language is neither
   // asked for nor allowed to block submission.
   const transcribeOnly = effectiveTranslateMode === 'none'
-  const sameLanguage = !transcribeOnly && sourceLang === targetLang
+  const sameLanguage = !transcribeOnly && transcriptLang === targetLang
 
   const transcriptClause =
     effectiveTranscribeMode === 'whisper'
       ? `Transcribe the ${languageName(sourceLang)} audio with Whisper`
-      : `Reuse the published ${languageName(sourceLang)} caption`
+      : `Reuse the published ${languageName(transcriptLang)} caption`
 
   const summary = transcribeOnly
     ? `${transcriptClause}, without translating`
@@ -101,7 +109,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
         onSelectStream={setAudioStreamId}
       />
 
-      <div className="flex flex-wrap items-end gap-4">
+      <div className="flex flex-wrap items-start gap-4">
         <Field className="w-52">
           <FieldLabel htmlFor="source-lang">Original language</FieldLabel>
           <Select value={sourceLang} onValueChange={setLangOverride}>
@@ -122,7 +130,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
           <FieldDescription>Taken from the selected audio track. Override if wrong.</FieldDescription>
         </Field>
 
-        <ArrowRightIcon className="mb-8 size-5 text-muted-foreground" />
+        <ArrowRightIcon className="mt-8 size-5 text-muted-foreground" />
 
         <Field className="w-52">
           <FieldLabel htmlFor="target-lang">Translate to</FieldLabel>
@@ -150,6 +158,8 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
         sourceLang={sourceLang}
         targetLang={targetLang}
         captionTracks={video.caption_tracks}
+        captionLang={captionLang}
+        onCaptionLang={setCaptionPick}
         transcribeMode={effectiveTranscribeMode}
         translateMode={effectiveTranslateMode}
         onTranscribeMode={setTranscribeMode}
@@ -164,10 +174,10 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
           onClick={() =>
             onSubmit({
               audio_stream_id: audioStreamId,
-              source_lang: sourceLang,
+              source_lang: transcriptLang,
               // target_lang is not nullable, so a transcript-only job stores
               // its own source language rather than a target it never produces.
-              target_lang: transcribeOnly ? sourceLang : targetLang,
+              target_lang: transcribeOnly ? transcriptLang : targetLang,
               transcribe_mode: effectiveTranscribeMode,
               translate_mode: effectiveTranslateMode,
             })

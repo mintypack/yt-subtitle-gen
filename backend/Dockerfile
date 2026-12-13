@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM python:3.13-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 # ffmpeg is used by yt-dlp and voice isolation; git covers any dependency that resolves
 # to a source checkout rather than a wheel.

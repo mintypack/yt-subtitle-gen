@@ -1,0 +1,47 @@
+version: 2
+
+updates:
+  # Checked daily because a YouTube change can break downloads until yt-dlp
+  # ships a fix. yt-dlp and yt-dlp-ejs move together, so they share one PR;
+  # everything else in the backend is batched into a second PR.
+  - package-ecosystem: "uv"
+    directory: "/backend"
+    schedule:
+      interval: "daily"
+    groups:
+      yt-dlp:
+        patterns:
+          - "yt-dlp"
+          - "yt-dlp-ejs"
+      backend:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/webui"
+    schedule:
+      interval: "weekly"
+    groups:
+      webui:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/backend"
+      - "/webui"
+    schedule:
+      interval: "weekly"
+    groups:
+      base-images:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"

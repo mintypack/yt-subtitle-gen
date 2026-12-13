@@ -21,6 +21,11 @@ updates:
     directory: "/webui"
     schedule:
       interval: "weekly"
+    # typescript-eslint does not support TypeScript 7 yet (its peer range ends
+    # below 6.1), so a TypeScript major bump breaks lint and blocks the group.
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       webui:
         patterns:

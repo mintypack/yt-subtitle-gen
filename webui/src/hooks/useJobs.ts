@@ -1,15 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   cancelJob,
   createJob,
   deleteJob,
   editCue,
+  fetchMedia,
   getJob,
   listJobs,
   regenerateJob,
   regenerateWithNotes,
 } from '@/api/jobs'
 import type { Cue, Job, JobCreate, JobListParams } from '@/api/types'
+import { withCueEdit } from '@/lib/job'
 import { jobKey, jobsKey } from './keys'
 
 export function useJob(id: string | null) {
@@ -67,6 +69,20 @@ export function useRegenerateWithNotes(jobId: string) {
 }
 export const useDeleteJob = () => useJobAction(deleteJob)
 
+export function useFetchMedia(jobId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => fetchMedia(jobId),
+    onSuccess: (job) => queryClient.setQueryData<Job>(jobKey(jobId), job),
+  })
+}
+
+/** History cards and the seen-before banner both read whether a job was edited. */
+export function invalidateAfterEdit(queryClient: QueryClient) {
+  queryClient.invalidateQueries({ queryKey: jobsKey() })
+  queryClient.invalidateQueries({ queryKey: ['inspect'] })
+}
+
 export function useEditCue(jobId: string) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -77,14 +93,7 @@ export function useEditCue(jobId: string) {
       await queryClient.cancelQueries({ queryKey: jobKey(jobId) })
       const previous = queryClient.getQueryData<Job>(jobKey(jobId))
       queryClient.setQueryData<Job>(jobKey(jobId), (job) =>
-        job
-          ? {
-              ...job,
-              cues: job.cues.map((cue) =>
-                cue.index === index ? { ...cue, text: { ...cue.text, [track]: text } } : cue,
-              ),
-            }
-          : job,
+        job ? withCueEdit(job, index, track, text) : job,
       )
       return { previous }
     },
@@ -97,6 +106,7 @@ export function useEditCue(jobId: string) {
           ? { ...job, cues: job.cues.map((c) => (c.index === cue.index ? cue : c)) }
           : job,
       )
+      invalidateAfterEdit(queryClient)
     },
   })
 }

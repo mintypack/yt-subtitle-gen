@@ -197,6 +197,7 @@ def replace_result(db: Session, job: Job, tracks: list[dict], cues: list[dict]) 
                 text=c.get("text") or {},
             )
         )
+    job.edited = False
     db.commit()
     db.refresh(job)
     return job
@@ -215,6 +216,8 @@ def edit_cue(db: Session, job_id: str, index: int, track: str, text: str) -> Cue
     # A hand-fixed Whisper line also fixes the cached transcript, so a rerun
     # that only translates again works from the corrected text.
     job = db.get(Job, job_id)
+    if job is not None:
+        job.edited = True
     cached = job.transcript if job is not None else None
     is_source = track.startswith("wh-") and not track.startswith("wh-raw-")
     if is_source and cached and 0 < index <= len(cached["segments"]):
@@ -241,6 +244,11 @@ def has_job_for_audio(db: Session, video_id: str, audio_stream_id: str | None) -
         .limit(1)
     )
     return db.execute(stmt).first() is not None
+
+
+def has_job_for_video(db: Session, video_id: str) -> bool:
+    """Whether any job still uses one video, whatever its audio stream."""
+    return db.execute(select(Job.id).where(Job.video_id == video_id).limit(1)).first() is not None
 
 
 def delete_job(db: Session, job_id: str) -> bool:

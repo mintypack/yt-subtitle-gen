@@ -4,7 +4,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError
@@ -22,7 +22,7 @@ from app.schemas.job import (
     to_job_out,
     to_job_summary,
 )
-from app.services import youtube  # noqa: F401  (patched in tests through this name)
+from app.services import media, separate, youtube  # noqa: F401  (youtube is patched in tests through this name)
 from app.services.subtitles import Segment, render
 from app.worker.queue import job_queue
 
@@ -121,7 +121,40 @@ def delete_job(job_id: str, db: Session = Depends(get_db)) -> Response:
         youtube.audio_cache_path(settings.audio_dir, video_id, audio_stream_id).unlink(
             missing_ok=True
         )
+        separate.cleaned_cache_path(settings.audio_dir, video_id, audio_stream_id).unlink(
+            missing_ok=True
+        )
+    if not crud.has_job_for_video(db, video_id):
+        for clip in settings.video_dir.glob(f"{video_id}.*p.*"):
+            clip.unlink(missing_ok=True)
     return Response(status_code=204)
+
+
+@router.post("/{job_id}/media", response_model=JobOut)
+def fetch_job_media(job_id: str, db: Session = Depends(get_db)) -> JobOut:
+    """Download the job's audio, and its video when the setting is on."""
+    job = _require(db, job_id)
+    try:
+        media.fetch_media(job, crud.get_settings(db))
+    except youtube.InvalidURLError as exc:
+        raise ApiError(400, "invalid_url", str(exc)) from exc
+    except youtube.VideoUnavailableError as exc:
+        raise ApiError(403, "video_unavailable", str(exc)) from exc
+    except youtube.DownloadFailedError as exc:
+        raise ApiError(502, "download_failed", str(exc)) from exc
+    return to_job_out(job)
+
+
+_MEDIA_TYPES = {".m4a": "audio/mp4", ".mp4": "video/mp4", ".webm": "video/webm"}
+
+
+@router.get("/{job_id}/media/{kind}")
+def job_media(job_id: str, kind: media.MediaKind, db: Session = Depends(get_db)) -> FileResponse:
+    """Serve one player file. FileResponse answers Range requests, so seeking works."""
+    path = media.file_for(_require(db, job_id), kind)
+    if path is None:
+        raise ApiError(404, "no_media", f"No {kind} file for this job.")
+    return FileResponse(path, media_type=_MEDIA_TYPES.get(path.suffix, "application/octet-stream"))
 
 
 @router.patch("/{job_id}/cues/{index}", response_model=CueOut)

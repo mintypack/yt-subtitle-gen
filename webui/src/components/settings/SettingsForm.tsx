@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import type { ReasoningEffort, Settings, SettingsInput } from '@/api/types'
+import type { ReasoningEffort, Settings, SettingsInput, VideoHeight } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -31,6 +31,7 @@ import { effortForModel, effortOptions } from '@/lib/effort'
 
 const WHISPER_MODELS = ['tiny', 'base', 'small', 'medium', 'large-v2', 'large-v3', 'large-v3-turbo']
 const COMPUTE_TYPES = ['float16', 'int8_float16', 'int8', 'float32']
+const VIDEO_HEIGHTS: VideoHeight[] = [360, 480, 720, 1080]
 const EFFORT_LABELS: Record<ReasoningEffort, string> = {
   default: 'Model default',
   none: 'None',
@@ -45,6 +46,7 @@ function toDraft(settings: Settings): SettingsInput {
     llm: { provider: settings.llm.provider, base_url: settings.llm.base_url },
     transcription: { ...settings.transcription },
     translation: { ...settings.translation },
+    media: { ...settings.media },
     defaults: { ...settings.defaults },
   }
 }
@@ -271,7 +273,56 @@ export function SettingsForm({ settings }: { settings: Settings }) {
                 onCheckedChange={(checked) => patch('transcription', { isolate_vocals: checked })}
               />
             </Field>
+            <FieldDescription>
+              Runs Inworld voice isolation before Whisper and keeps the cleaned audio for the
+              player. Slower; best for music-heavy videos.
+            </FieldDescription>
+          </FieldGroup>
+        </CardContent>
+      </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>Review player</CardTitle>
+          <CardDescription>Media for playing a job back alongside its subtitles.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <Field orientation="horizontal">
+              <FieldLabel htmlFor="download-video">Download video</FieldLabel>
+              <Switch
+                id="download-video"
+                checked={draft.media.download_video}
+                onCheckedChange={(checked) => patch('media', { download_video: checked })}
+              />
+            </Field>
+            <FieldDescription>
+              Fetched after each job and with Fetch media. It plays muted under the chosen audio.
+            </FieldDescription>
+
+            <Field>
+              <FieldLabel htmlFor="max-height">Maximum resolution</FieldLabel>
+              <Select
+                value={String(draft.media.max_height)}
+                onValueChange={(value) =>
+                  patch('media', { max_height: Number(value) as VideoHeight })
+                }
+                disabled={!draft.media.download_video}
+              >
+                <SelectTrigger id="max-height">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {VIDEO_HEIGHTS.map((height) => (
+                      <SelectItem key={height} value={String(height)}>
+                        {height}p
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
           </FieldGroup>
         </CardContent>
       </Card>

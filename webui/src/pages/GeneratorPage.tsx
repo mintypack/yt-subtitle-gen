@@ -8,11 +8,12 @@ import { MetadataPhase } from '@/components/generator/MetadataPhase'
 import { ProgressView } from '@/components/generator/ProgressView'
 import { SeenBeforeBanner } from '@/components/generator/SeenBeforeBanner'
 import { VideoCard } from '@/components/generator/VideoCard'
-import { ResultsView } from '@/components/results/ResultsView'
+import { ReviewView } from '@/components/review/ReviewView'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useConfirmRegenerate } from '@/hooks/useConfirmRegenerate'
 import { useCreateJob, useJob, useRegenerateJob } from '@/hooks/useJobs'
 import { useJobEvents } from '@/hooks/useJobEvents'
 import { useSettings } from '@/hooks/useSettings'
@@ -35,6 +36,7 @@ export function GeneratorPage() {
   const { data: settings } = useSettings()
   const createJob = useCreateJob()
   const regenerate = useRegenerateJob()
+  const { confirm, dialog } = useConfirmRegenerate()
   const { data: job } = useJob(jobId)
   useJobEvents(job && ['done', 'failed', 'canceled'].includes(job.status) ? null : jobId)
 
@@ -113,10 +115,12 @@ export function GeneratorPage() {
           cached={video.cached_job}
           regenerating={regenerate.isPending}
           onRegenerate={() =>
-            regenerate.mutate(video.cached_job!.job_id, {
-              onSuccess: (updated) => setJobId(updated.id),
-              onError: (error) => toast.error(error.message),
-            })
+            confirm(video.cached_job!.edited, () =>
+              regenerate.mutate(video.cached_job!.job_id, {
+                onSuccess: (updated) => setJobId(updated.id),
+                onError: (error) => toast.error(error.message),
+              }),
+            )
           }
         />
       ) : null}
@@ -140,7 +144,7 @@ export function GeneratorPage() {
           error={job.error}
           jobId={job.id}
           retrying={regenerate.isPending}
-          onRetry={() => regenerate.mutate(job.id)}
+          onRetry={() => confirm(job.edited, () => regenerate.mutate(job.id))}
         />
       ) : null}
 
@@ -159,7 +163,7 @@ export function GeneratorPage() {
         </Alert>
       ) : null}
 
-      {job && hasResult(job) ? <ResultsView key={job.id} job={job} /> : null}
+      {job && hasResult(job) ? <ReviewView key={job.id} job={job} /> : null}
 
       {!url.trim() ? (
         <Empty className="border border-dashed border-border">
@@ -176,6 +180,7 @@ export function GeneratorPage() {
           </EmptyHeader>
         </Empty>
       ) : null}
+      {dialog}
     </div>
   )
 }

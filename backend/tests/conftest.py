@@ -22,6 +22,19 @@ def fresh_db():
     yield
 
 
+@pytest.fixture(autouse=True)
+def fresh_media():
+    """Empty the media caches, which live in one data dir for the whole session."""
+    import shutil
+
+    from app.config import settings
+
+    for folder in (settings.audio_dir, settings.data_dir / "video"):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
+    yield
+
+
 @pytest.fixture
 def db():
     session = SessionLocal()

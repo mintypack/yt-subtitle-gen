@@ -55,6 +55,12 @@ class TranslationSettings(BaseModel):
         return self
 
 
+class MediaSettings(BaseModel):
+    # Fetch a muted video for the review player after each job and on Fetch media.
+    download_video: bool = False
+    max_height: Literal[360, 480, 720, 1080] = 720
+
+
 class DefaultsSettings(BaseModel):
     target_lang: str = "en"
     on_existing_captions: Literal["ask", "always_generate", "use_existing"] = "ask"
@@ -66,6 +72,7 @@ class SettingsIn(BaseModel):
     llm: LLMSettingsIn = Field(default_factory=LLMSettingsIn)
     transcription: TranscriptionSettings = Field(default_factory=TranscriptionSettings)
     translation: TranslationSettings = Field(default_factory=TranslationSettings)
+    media: MediaSettings = Field(default_factory=MediaSettings)
     defaults: DefaultsSettings = Field(default_factory=DefaultsSettings)
 
 
@@ -73,6 +80,7 @@ class SettingsOut(BaseModel):
     llm: LLMSettingsOut = Field(default_factory=LLMSettingsOut)
     transcription: TranscriptionSettings = Field(default_factory=TranscriptionSettings)
     translation: TranslationSettings = Field(default_factory=TranslationSettings)
+    media: MediaSettings = Field(default_factory=MediaSettings)
     defaults: DefaultsSettings = Field(default_factory=DefaultsSettings)
 
 
@@ -105,5 +113,6 @@ def to_settings_out(stored: SettingsIn) -> SettingsOut:
         ),
         transcription=stored.transcription,
         translation=stored.translation,
+        media=stored.media,
         defaults=stored.defaults,
     )

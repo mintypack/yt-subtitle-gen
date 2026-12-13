@@ -39,12 +39,16 @@ class Settings(BaseSettings):
         return self.data_dir / "audio"
 
     @property
+    def video_dir(self) -> Path:
+        return self.data_dir / "video"
+
+    @property
     def output_dir(self) -> Path:
         return self.data_dir / "output"
 
     def make_dirs(self) -> None:
         """Create the data directories if they are missing."""
-        for path in (self.data_dir, self.audio_dir, self.output_dir):
+        for path in (self.data_dir, self.audio_dir, self.video_dir, self.output_dir):
             path.mkdir(parents=True, exist_ok=True)
 
 

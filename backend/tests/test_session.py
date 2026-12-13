@@ -53,3 +53,11 @@ def test_upgrade_twice_is_harmless():
     upgrade_schema(engine)
     columns = [c["name"] for c in inspect(engine).get_columns("jobs")]
     assert columns.count("transcript") == 1
+
+
+def test_old_rows_read_false_for_new_boolean_columns():
+    engine = old_database()
+    upgrade_schema(engine)
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT isolated, edited FROM jobs ORDER BY id")).all()
+    assert [tuple(r) for r in rows] == [(0, 0), (0, 0)]

@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useConfirmRegenerate } from '@/hooks/useConfirmRegenerate'
 import { useCancelJob, useDeleteJob, useJobs, useRegenerateJob } from '@/hooks/useJobs'
 import { useLanguages } from '@/hooks/useSettings'
 import { dateGroup } from '@/lib/time'
@@ -47,6 +48,7 @@ export function HistoryPage() {
   const { data: languages } = useLanguages()
 
   const regenerate = useRegenerateJob()
+  const { confirm, dialog } = useConfirmRegenerate()
   const remove = useDeleteJob()
   const cancel = useCancelJob()
   const busy = regenerate.isPending || remove.isPending || cancel.isPending
@@ -143,7 +145,9 @@ export function HistoryPage() {
                 key={job.id}
                 job={job}
                 busy={busy}
-                onRegenerate={(id) => regenerate.mutate(id, { onError: fail })}
+                onRegenerate={(id) =>
+                  confirm(job.edited, () => regenerate.mutate(id, { onError: fail }))
+                }
                 onDelete={(id) => remove.mutate(id, { onError: fail })}
                 onCancel={(id) => cancel.mutate(id, { onError: fail })}
               />
@@ -151,6 +155,7 @@ export function HistoryPage() {
           </section>
         ))
       )}
+      {dialog}
     </div>
   )
 }

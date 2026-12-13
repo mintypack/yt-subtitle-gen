@@ -4,11 +4,12 @@ import { ErrorCard } from '@/components/generator/ErrorCard'
 import { ProgressView } from '@/components/generator/ProgressView'
 import { VideoCard } from '@/components/generator/VideoCard'
 import { NotesEditor } from '@/components/results/NotesEditor'
-import { ResultsView } from '@/components/results/ResultsView'
+import { ReviewView } from '@/components/review/ReviewView'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useConfirmRegenerate } from '@/hooks/useConfirmRegenerate'
 import { useJob, useRegenerateJob } from '@/hooks/useJobs'
 import { useJobEvents } from '@/hooks/useJobEvents'
 import { canceledWithoutResult, hasResult, rerunNotice } from '@/lib/job'
@@ -18,6 +19,7 @@ export function JobPage() {
   const { id } = useParams<{ id: string }>()
   const { data: job, isPending, isError, error } = useJob(id ?? null)
   const regenerate = useRegenerateJob()
+  const { confirm, dialog } = useConfirmRegenerate()
 
   const live = job && (job.status === 'queued' || job.status === 'running') ? job.id : null
   useJobEvents(live)
@@ -68,7 +70,7 @@ export function JobPage() {
           error={job.error}
           jobId={job.id}
           retrying={regenerate.isPending}
-          onRetry={() => regenerate.mutate(job.id)}
+          onRetry={() => confirm(job.edited, () => regenerate.mutate(job.id))}
         />
       ) : null}
 
@@ -93,9 +95,10 @@ export function JobPage() {
         </Alert>
       ) : null}
 
-      {hasResult(job) ? <ResultsView job={job} /> : null}
+      {hasResult(job) ? <ReviewView key={job.id} job={job} /> : null}
 
       {job.translate_mode === 'llm' ? <NotesEditor key={job.id} job={job} /> : null}
+      {dialog}
     </div>
   )
 }

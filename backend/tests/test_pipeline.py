@@ -457,3 +457,192 @@ def test_context_notes_reach_the_translation(db, video, fake_services):
     job = make_job(db, video, context_notes="Furina is a name.")
     run(pipeline.run_job(job.id))
     assert fake_services["translate"][0]["context"].notes == "Furina is a name."
+
+
+# Voice isolation
+
+
+@pytest.fixture
+def isolation(monkeypatch, fake_services):
+    """A fake isolator that writes the cleaned file, and a record of what Whisper heard."""
+    from app.config import settings
+    from app.services import separate
+
+    calls = {"isolate": [], "heard": []}
+
+    def isolate_to(audio_path, dest, device="cuda"):
+        calls["isolate"].append((Path(audio_path), Path(dest)))
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Path(dest).write_bytes(b"x")
+        return Path(dest)
+
+    monkeypatch.setattr(pipeline.separate, "isolate_to", isolate_to)
+
+    def transcribe(audio_path, **kw):
+        calls["heard"].append(Path(audio_path))
+        fake_services["transcribe"].append(kw)
+        return [seg(0, 1, "hello"), seg(1, 2, "there")], "en"
+
+    monkeypatch.setattr(pipeline.transcription, "transcribe", transcribe)
+    calls["cleaned"] = separate.cleaned_cache_path(settings.audio_dir, "dQw4w9WgXcQ", None)
+    return calls
+
+
+def isolation_on(db, on=True):
+    from app.schemas.settings import SettingsIn, TranscriptionSettings
+
+    crud.save_settings(db, SettingsIn(transcription=TranscriptionSettings(isolate_vocals=on)))
+
+
+def steps_of(monkeypatch):
+    seen = []
+    original = pipeline._set_step
+
+    def record(db, job, step, **kw):
+        seen.append(step)
+        return original(db, job, step, **kw)
+
+    monkeypatch.setattr(pipeline, "_set_step", record)
+    return seen
+
+
+def test_isolation_keeps_the_cleaned_audio_and_transcribes_it(db, video, isolation, monkeypatch):
+    isolation_on(db)
+    steps = steps_of(monkeypatch)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    assert isolation["isolate"] == [(Path("/tmp/a.m4a"), isolation["cleaned"])]
+    assert isolation["heard"] == [isolation["cleaned"]]
+    assert "isolate" in steps
+    assert reload(db, job.id).isolated is True
+
+
+def test_a_kept_cleaned_file_skips_isolation(db, video, isolation, monkeypatch):
+    isolation_on(db)
+    isolation["cleaned"].write_bytes(b"kept")
+    steps = steps_of(monkeypatch)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    assert isolation["isolate"] == []
+    assert "isolate" not in steps
+    assert isolation["heard"] == [isolation["cleaned"]]
+    assert reload(db, job.id).isolated is True
+
+
+def test_isolated_is_false_when_isolation_is_off(db, video, isolation):
+    isolation_on(db, False)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    assert isolation["isolate"] == []
+    assert isolation["heard"] == [Path("/tmp/a.m4a")]
+    assert reload(db, job.id).isolated is False
+
+
+def test_a_caption_source_job_is_not_isolated(db, video, isolation, monkeypatch):
+    from app.schemas.video import CaptionTrack
+
+    isolation_on(db)
+    monkeypatch.setattr(pipeline.youtube, "inspect", lambda url: video.model_copy(
+        update={"caption_tracks": [CaptionTrack(lang="en", kind="manual")]}))
+    monkeypatch.setattr(
+        pipeline.youtube, "fetch_captions", lambda url, lang, kind="manual": [seg(0, 1, "hello")]
+    )
+    job = make_job(db, video, transcribe_mode="existing", source_lang="en")
+    run(pipeline.run_job(job.id))
+
+    assert isolation["isolate"] == []
+    done = reload(db, job.id)
+    assert done.status == "done" and done.isolated is False
+
+
+def test_a_missing_cleaned_file_reruns_whisper_even_with_a_cached_transcript(db, video, isolation):
+    isolation_on(db)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    isolation["cleaned"].unlink()
+    run(pipeline.run_job(job.id))
+
+    assert len(isolation["isolate"]) == 2
+    assert isolation["heard"] == [isolation["cleaned"], isolation["cleaned"]]
+
+
+def test_a_demucs_era_transcript_is_not_reused(db, video, isolation):
+    isolation_on(db)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    # Rewrite the stored key the way the Demucs version built it.
+    stored = reload(db, job.id)
+    key = dict(stored.transcript["key"])
+    key.pop("isolation")
+    key["isolate_vocals"] = True
+    stored.transcript = {**stored.transcript, "key": key}
+    db.commit()
+    run(pipeline.run_job(job.id))
+
+    assert len(isolation["heard"]) == 2
+
+
+def test_a_failed_first_translation_still_records_isolation(db, video, isolation, monkeypatch):
+    isolation_on(db)
+    failing_translate(monkeypatch)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    done = reload(db, job.id)
+    assert done.status == "failed"
+    assert done.cues and done.isolated is True
+
+
+# Video after the result
+
+
+@pytest.fixture
+def video_downloads(monkeypatch, fake_services):
+    calls = []
+
+    def download_video(url, dest, max_height):
+        calls.append((url, dest, max_height))
+        return dest / "x.mp4"
+
+    monkeypatch.setattr(pipeline.youtube, "download_video", download_video)
+    return calls
+
+
+def video_on(db, on=True, height=480):
+    from app.schemas.settings import MediaSettings, SettingsIn
+
+    crud.save_settings(db, SettingsIn(media=MediaSettings(download_video=on, max_height=height)))
+
+
+def test_the_video_is_fetched_after_the_result_when_the_setting_is_on(db, video, video_downloads):
+    from app.config import settings
+
+    video_on(db)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    assert video_downloads == [(job.url, settings.video_dir, 480)]
+    assert reload(db, job.id).status == "done"
+
+
+def test_a_failed_video_download_still_finishes_the_job(db, video, fake_services, monkeypatch):
+    def fail(url, dest, max_height):
+        raise DownloadFailedError("HTTP 403")
+
+    monkeypatch.setattr(pipeline.youtube, "download_video", fail)
+    video_on(db)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    done = reload(db, job.id)
+    assert done.status == "done" and done.cues
+
+
+def test_no_video_is_fetched_when_the_setting_is_off(db, video, video_downloads):
+    video_on(db, False)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    assert video_downloads == []

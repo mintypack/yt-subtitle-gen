@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -5,53 +7,65 @@ torch = pytest.importorskip("torch")
 from app.services import separate  # noqa: E402
 
 
-class FakeModel:
-    audio_channels = 2
-    samplerate = 44100
-    sources = ["drums", "bass", "other", "vocals"]
+class FakeIsolator:
+    """Stands in for the Inworld model: halves the signal and records the rate."""
 
-    def cpu(self):
-        return self
+    rates: list[int] = []
+    fail = False
 
-    def eval(self):
-        return self
+    def __init__(self, name, device="cpu"):
+        pass
+
+    def isolate(self, mix, sr, output_sample_rate=None):
+        if FakeIsolator.fail:
+            raise RuntimeError("model blew up")
+        FakeIsolator.rates.append(sr)
+        return mix * 0.5
 
 
 @pytest.fixture
-def fake_demucs(monkeypatch):
-    """Replace demucs so the test runs without a model download or a GPU."""
-    import demucs.apply
-    import demucs.audio
-    import demucs.pretrained
-    import demucs.separate
+def fake_isolator(monkeypatch):
+    from inworld import voice_isolation
 
-    monkeypatch.setattr(demucs.pretrained, "get_model", lambda name: FakeModel())
-    monkeypatch.setattr(demucs.separate, "load_track", lambda path, ch, sr: torch.rand(2, 1000))
-    # isolate_vocals calls this inside torch.inference_mode(), so whatever it
-    # returns is an inference tensor, exactly like the real apply_model.
-    monkeypatch.setattr(demucs.apply, "apply_model", lambda *a, **kw: torch.rand(1, 4, 2, 1000))
+    FakeIsolator.rates = []
+    FakeIsolator.fail = False
+    monkeypatch.setattr(voice_isolation, "VoiceIsolator", FakeIsolator)
+    return FakeIsolator
 
-    written = {}
-    monkeypatch.setattr(
-        demucs.audio,
-        "save_audio",
-        lambda tensor, path, samplerate: written.update(path=path, shape=tuple(tensor.shape)),
+
+@pytest.fixture
+def failing_isolator(fake_isolator):
+    fake_isolator.fail = True
+    return fake_isolator
+
+
+@pytest.fixture
+def sine_m4a(tmp_path_factory):
+    path = tmp_path_factory.mktemp("src") / "in.m4a"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi",
+         "-i", "sine=frequency=440:sample_rate=44100:duration=1", "-ac", "2", str(path)],
+        check=True,
     )
-    return written
+    return path
 
 
-def test_isolate_vocals_writes_the_vocal_stem(tmp_path, fake_demucs):
-    out_path = tmp_path / "out.wav"
-
-    result = separate.isolate_vocals(tmp_path / "in.wav", device="cpu", out_path=out_path)
-
-    assert result == out_path
-    assert fake_demucs["path"] == out_path
-    assert fake_demucs["shape"] == (2, 1000)
+def test_isolate_to_writes_the_cleaned_m4a(tmp_path, fake_isolator, sine_m4a):
+    dest = tmp_path / "cache" / "abc.best.inworld.m4a"
+    assert separate.isolate_to(sine_m4a, dest, device="cpu") == dest
+    assert dest.stat().st_size > 0
+    assert fake_isolator.rates == [48000]
+    assert sorted(p.name for p in dest.parent.iterdir()) == [dest.name]
 
 
-def test_isolate_vocals_makes_a_temp_file_when_no_path_is_given(tmp_path, fake_demucs):
-    result = separate.isolate_vocals(tmp_path / "in.wav", device="cpu")
+def test_a_failed_isolation_leaves_no_file(tmp_path, failing_isolator, sine_m4a):
+    dest = tmp_path / "abc.best.inworld.m4a"
+    with pytest.raises(RuntimeError):
+        separate.isolate_to(sine_m4a, dest, device="cpu")
+    assert list(tmp_path.glob("*.inworld*")) == []
+    assert list(tmp_path.iterdir()) == []
 
-    assert result.name.endswith(".vocals.wav")
-    result.unlink(missing_ok=True)
+
+def test_cleaned_cache_path_sits_beside_the_audio(tmp_path):
+    assert separate.cleaned_cache_path(tmp_path, "abc", "es-dub") == tmp_path / "abc.es-dub.inworld.m4a"
+    assert separate.cleaned_cache_path(tmp_path, "abc", None) == tmp_path / "abc.best.inworld.m4a"

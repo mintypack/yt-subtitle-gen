@@ -2,7 +2,7 @@
 
 FROM python:3.13-slim-bookworm
 
-# ffmpeg is used by yt-dlp and demucs; git covers any dependency that resolves
+# ffmpeg is used by yt-dlp and voice isolation; git covers any dependency that resolves
 # to a source checkout rather than a wheel.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \

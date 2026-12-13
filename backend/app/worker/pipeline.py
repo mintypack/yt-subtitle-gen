@@ -16,7 +16,7 @@ from app.db import crud
 from app.db.session import SessionLocal
 from app.events import bus
 from app.schemas.settings import ModelInfo
-from app.services import llm, transcription, translation, youtube
+from app.services import llm, separate, transcription, translation, youtube
 from app.services.llm import LLMError
 from app.services.subtitles import Segment
 from app.services.youtube import DownloadFailedError, InvalidURLError, VideoUnavailableError
@@ -75,7 +75,12 @@ async def _generate(db, job) -> None:
 
     # fetch and transcribe
     key = _transcript_key(job, cfg)
+    isolate = job.transcribe_mode == "whisper" and cfg.transcription.isolate_vocals
+    cleaned = separate.cleaned_cache_path(settings.audio_dir, job.video_id, job.audio_stream_id)
     cached = job.transcript if job.transcript and job.transcript.get("key") == key else None
+    if isolate and not _present(cleaned):
+        # The player needs the cleaned file, and only a fresh run makes it.
+        cached = None
     if job.transcribe_mode == "whisper" and cached is not None:
         # Only translation inputs changed, so the last transcript still holds.
         segments = [Segment(start, end, text, speaker) for start, end, text, speaker in cached["segments"]]
@@ -90,6 +95,15 @@ async def _generate(db, job) -> None:
             youtube.download_audio, job.url, settings.audio_dir, job.audio_stream_id
         )
         _check_cancel(job.id)
+        if isolate:
+            if not _present(cleaned):
+                _set_step(db, job, "isolate")
+                await asyncio.to_thread(
+                    separate.isolate_to, audio_path, cleaned, cfg.transcription.device
+                )
+                _check_cancel(job.id)
+            # Whisper hears the kept file, so fresh and cached runs get the same input.
+            audio_path = cleaned
         segments, detected_lang = await asyncio.to_thread(
             transcription.transcribe,
             audio_path,
@@ -98,7 +112,6 @@ async def _generate(db, job) -> None:
             compute_type=cfg.transcription.compute_type,
             diarize=cfg.transcription.diarize,
             language=asr_lang,
-            isolate_vocals=cfg.transcription.isolate_vocals,
             word_alignment=cfg.transcription.word_alignment,
             # The callback fires on the worker thread, so hop back to the loop
             # before touching the session or the event bus.
@@ -129,7 +142,7 @@ async def _generate(db, job) -> None:
         # A job with an earlier result keeps that result untouched.
         if not isinstance(exc, Cancelled) and not job.cues:
             tracks, cues = _build_result(job, detected_lang, segments, raw_texts, None)
-            crud.replace_result(db, job, tracks, cues)
+            _store_result(db, job, cfg, tracks, cues)
         raise
     if translated is not None and job.translate_mode == "llm":
         texts = translated.sources
@@ -140,7 +153,16 @@ async def _generate(db, job) -> None:
     _set_step(db, job, "build")
     original = raw_texts if texts != raw_texts else None
     tracks, cues = _build_result(job, detected_lang, segments, texts, translated, original)
-    crud.replace_result(db, job, tracks, cues)
+    _store_result(db, job, cfg, tracks, cues)
+    if cfg.media.download_video:
+        # The player's video is a bonus: a failed download still finishes the job.
+        _check_cancel(job.id)
+        try:
+            await asyncio.to_thread(
+                youtube.download_video, job.url, settings.video_dir, cfg.media.max_height
+            )
+        except (DownloadFailedError, VideoUnavailableError) as exc:
+            logger.warning("Video download for job %s failed: %s", job.id, exc)
     crud.set_progress(db, job, len(cues), len(cues))
     crud.set_status(db, job, "done", step="build")
     bus.publish(job.id, {"type": "done", "job_id": job.id})
@@ -270,8 +292,19 @@ def _transcript_key(job, cfg) -> dict:
         "compute_type": t.compute_type,
         "word_alignment": t.word_alignment,
         "diarize": t.diarize,
-        "isolate_vocals": t.isolate_vocals,
+        "isolation": separate.ISOLATION_MODEL if t.isolate_vocals else None,
     }
+
+
+def _present(path) -> bool:
+    """Whether a cached media file exists and holds data."""
+    return path.exists() and path.stat().st_size > 0
+
+
+def _store_result(db, job, cfg, tracks, cues) -> None:
+    """Save a result along with whether it came from cleaned audio."""
+    job.isolated = job.transcribe_mode == "whisper" and cfg.transcription.isolate_vocals
+    crud.replace_result(db, job, tracks, cues)
 
 
 def _build_result(job, source_lang: str, segments, texts, translated, original=None):

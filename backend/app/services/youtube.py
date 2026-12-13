@@ -1,8 +1,11 @@
 """
-yt-dlp wrapper: video metadata, audio download and existing YouTube captions.
+yt-dlp wrapper: video metadata, audio and video download and existing YouTube captions.
 """
 
+import os
 import re
+import shutil
+import threading
 from datetime import date, datetime
 from pathlib import Path
 
@@ -130,26 +133,122 @@ def download_audio(url: str, dest_dir: Path, audio_stream_id: str | None = None)
 
     # An empty file is the leftover of a run that died mid-conversion.
     cached = audio_cache_path(dest_dir, video_id, audio_stream_id)
-    if cached.exists() and cached.stat().st_size > 0:
+    if _present(cached):
         return cached
 
+    with _download_lock:
+        # Another caller may have fetched it while this one waited.
+        if _present(cached):
+            return cached
+        staging = _staging_dir(dest_dir, video_id)
+        try:
+            opts = {
+                **_BASE_OPTS,
+                "format": _audio_format_selector(audio_stream_id),
+                "outtmpl": str(staging / f"%(id)s.{_stream_key(audio_stream_id)}.%(ext)s"),
+                "postprocessors": [
+                    {"key": "FFmpegExtractAudio", "preferredcodec": "m4a", "preferredquality": "0"}
+                ],
+            }
+            info = _download(url, opts)
+            done = audio_cache_path(staging, info["id"], audio_stream_id)
+            if not _present(done):
+                raise DownloadFailedError(f"Audio download produced no file for {info['id']}.")
+            os.replace(done, cached)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    return cached
+
+
+def download_video(url: str, dest_dir: Path, max_height: int) -> Path:
+    """Return a video-only file for the player, downloading it only if none is kept.
+
+    The stream is H.264 or VP9 so every browser can play it. It has no audio: the
+    player plays the job's audio and keeps the video in step with it. A video
+    already on disk is reused whatever its height.
+
+    Args:
+        url: The video link.
+        dest_dir: Directory to write into. Created if missing.
+        max_height: The tallest resolution to fetch, e.g. 720.
+
+    Returns:
+        Path to the video file, named <video id>.<height>p.<ext>.
+
+    Raises:
+        InvalidURLError: The link is not a recognised YouTube video link.
+        DownloadFailedError: No suitable stream, or the download failed.
+        VideoUnavailableError: The video is private, removed or age gated.
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    video_id = video_id_from_url(url)
+    if video_id is None:
+        raise InvalidURLError("That does not look like a valid YouTube link.")
+
+    cached = video_cache_path(dest_dir, video_id)
+    if cached is not None:
+        return cached
+
+    with _download_lock:
+        cached = video_cache_path(dest_dir, video_id)
+        if cached is not None:
+            return cached
+        staging = _staging_dir(dest_dir, video_id)
+        try:
+            h = max_height
+            opts = {
+                **_BASE_OPTS,
+                "format": (
+                    f"bestvideo[height<={h}][vcodec^=avc1]/bestvideo[height<={h}][vcodec^=vp09]"
+                    f"/bestvideo[height<={h}][vcodec^=vp9]"
+                ),
+                "outtmpl": str(staging / f"%(id)s.{h}p.%(ext)s"),
+            }
+            info = _download(url, opts)
+            done = video_cache_path(staging, info["id"])
+            if done is None:
+                raise DownloadFailedError(f"Video download produced no file for {info['id']}.")
+            final = dest_dir / done.name
+            os.replace(done, final)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    return final
+
+
+def video_cache_path(dest_dir: Path, video_id: str) -> Path | None:
+    """The kept video for one video id, the tallest if there are several."""
+    found = []
+    for path in dest_dir.glob(f"{video_id}.*p.*"):
+        parts = path.name.split(".")
+        if len(parts) != 3 or not parts[1][:-1].isdigit() or not _present(path):
+            continue
+        found.append((int(parts[1][:-1]), path))
+    return max(found)[1] if found else None
+
+
+# One download at a time, shared by the pipeline and the player's media fetch,
+# so the same file is never fetched twice at once.
+_download_lock = threading.Lock()
+
+
+def _present(path: Path) -> bool:
+    return path.exists() and path.stat().st_size > 0
+
+
+def _staging_dir(dest_dir: Path, video_id: str) -> Path:
+    """A private folder where yt-dlp writes and converts before the file is moved in."""
+    staging = dest_dir / f".partial-{video_id}"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    return staging
+
+
+def _download(url: str, opts: dict) -> dict:
     from yt_dlp import YoutubeDL
 
-    opts = {
-        **_BASE_OPTS,
-        "format": _audio_format_selector(audio_stream_id),
-        "outtmpl": str(dest_dir / f"%(id)s.{_stream_key(audio_stream_id)}.%(ext)s"),
-        "postprocessors": [
-            {"key": "FFmpegExtractAudio", "preferredcodec": "m4a", "preferredquality": "0"}
-        ],
-    }
     with YoutubeDL(opts) as ytdl:
-        info = _guard(lambda: ytdl.extract_info(url, download=True))
-
-    path = audio_cache_path(dest_dir, info["id"], audio_stream_id)
-    if not path.exists():
-        raise DownloadFailedError(f"Audio download produced no file for {info['id']}.")
-    return path
+        return _guard(lambda: ytdl.extract_info(url, download=True))
 
 
 def fetch_captions(url: str, lang: str, kind: str = "manual") -> list[Segment]:

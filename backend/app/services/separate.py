@@ -1,92 +1,81 @@
 """
-Isolate vocals from audio using Demucs.
+Isolate the voice from audio with Inworld's voice isolation model.
 """
 import gc
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
+from app.services import youtube
 
-def isolate_vocals(audio_path: str | Path, device: str = "cuda",
-                   model_name: str = "htdemucs",
-                   out_path: str | Path | None = None,
-                   progress: bool = False) -> Path:
-    """Separate the vocal stem from an audio file with Demucs.
+ISOLATION_MODEL = "inworld"
 
-    Removes music, drums, and other accompaniment so the ASR model sees a
-    cleaner speech signal. Most useful for music- or noise-heavy content (movie
-    trailers, gameplay); on already-clean speech it adds compute for little gain.
+# The model works in mono at this rate; decoding to it up front skips a resample.
+_MODEL_RATE = 48000
 
-    The Demucs model is loaded and freed within this call, releasing its GPU
-    memory before the caller loads the ASR model on the same device.
+
+def cleaned_cache_path(dest_dir: Path, video_id: str, audio_stream_id: str | None) -> Path:
+    """Where the cleaned audio for one video and stream is kept, beside its audio."""
+    audio = youtube.audio_cache_path(dest_dir, video_id, audio_stream_id)
+    return audio.with_name(f"{audio.stem}.{ISOLATION_MODEL}.m4a")
+
+
+def isolate_to(audio_path: Path, dest: Path, device: str = "cuda") -> Path:
+    """Write the isolated voice of an audio file to dest as AAC in an m4a.
+
+    The model is loaded and freed within this call, releasing its GPU memory
+    before the caller loads the ASR model on the same device. dest appears only
+    once it is complete.
 
     Args:
-        audio_path: Path to the input audio file.
+        audio_path: Any audio file ffmpeg can read.
+        dest: The m4a file to write. Its folder is created if missing.
         device: Compute device, "cuda" or "cpu".
-        model_name: Demucs model name; "htdemucs" is the v4 hybrid transformer.
-        out_path: Where to write the vocal stem. When None, a temporary WAV is
-            created and the caller is responsible for deleting it.
-        progress: Whether Demucs should print chunk-level progress.
 
     Returns:
-        Path to the WAV file holding only the vocal stem.
+        dest.
+
+    Raises:
+        RuntimeError: ffmpeg could not decode the input or encode the output.
     """
+    import soundfile as sf
     import torch
-    from demucs.apply import apply_model
-    from demucs.audio import save_audio
-    from demucs.pretrained import get_model
-    from demucs.separate import load_track
+    from inworld import voice_isolation
 
-    model = get_model(model_name)
-    model.cpu()
-    model.eval()
-
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    staging = dest.with_name(f".partial-{dest.name}")
     try:
-        wav = load_track(Path(audio_path), model.audio_channels, model.samplerate)
-    except SystemExit as exc:
-        raise RuntimeError(f"Could not load audio file: {audio_path}") from exc
+        with tempfile.TemporaryDirectory(prefix="subgen-isolate-") as tmp:
+            mix_wav = Path(tmp) / "mix.wav"
+            voice_wav = Path(tmp) / "voice.wav"
+            _ffmpeg(["-i", str(audio_path), "-ac", "1", "-ar", str(_MODEL_RATE), str(mix_wav)])
 
-    # Normalize to zero mean and unit variance the way the Demucs CLI does; the
-    # shift and scale are undone on the output so the vocal levels are preserved.
-    ref = wav.mean(0)
-    wav -= ref.mean()
-    scale = ref.std().clamp_min(1e-8)
-    wav /= scale
+            isolator = voice_isolation.VoiceIsolator("inworld/voice-isolator", device=device)
+            try:
+                mix, sr = voice_isolation.load_audio(str(mix_wav))
+                voice = isolator.isolate(mix, sr, output_sample_rate=sr)
+                voice = torch.as_tensor(voice).float().cpu().numpy()
+            finally:
+                del isolator
+                gc.collect()
+                if torch.device(device).type == "cuda":
+                    torch.cuda.empty_cache()
 
-    with torch.inference_mode():
-        sources = apply_model(model, wav[None], device=device, shifts=1, split=True,
-                              overlap=0.25, progress=progress)[0]
-
-    # apply_model runs under inference mode, and torch refuses in place updates
-    # to its output once that block is left. Clone it into a normal tensor first.
-    sources = sources.clone()
-    sources *= scale
-    sources += ref.mean()
-
-    vocals = sources[model.sources.index("vocals")]
-
-    if out_path is None:
-        fd, tmp = tempfile.mkstemp(suffix=".vocals.wav")
-        os.close(fd)
-        out_path = Path(tmp)
-    else:
-        out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    save_audio(vocals, out_path, samplerate=model.samplerate)
-
-    # Release the model and intermediate tensors before the ASR model loads.
-    del model, wav, sources, vocals
-    gc.collect()
-    if torch.device(device).type == "cuda":
-        torch.cuda.empty_cache()
-
-    return out_path
+            sf.write(voice_wav, voice, sr)
+            _ffmpeg(["-i", str(voice_wav), "-c:a", "aac", "-b:a", "128k", "-f", "mp4", str(staging)])
+        os.replace(staging, dest)
+    finally:
+        staging.unlink(missing_ok=True)
+    return dest
 
 
-if __name__ == "__main__":
-    import sys
-
-    audio = Path(sys.argv[1])
-    out = audio.with_suffix(".vocals.wav")
-    isolate_vocals(audio, out_path=out)
-    print(f"Wrote isolated vocals to {out}")
+def _ffmpeg(args: list[str]) -> None:
+    """Run ffmpeg quietly, raising with the end of its stderr on failure."""
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *args],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {result.stderr.strip()[-500:]}")

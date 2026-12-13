@@ -98,6 +98,7 @@ def test_inspect_reports_a_job_the_video_already_has(client, stub_inspect, db, v
 
     assert body["cached_job"]["job_id"] == job.id
     assert body["cached_job"]["target_lang"] == "ja"
+    assert body["cached_job"]["edited"] is False
 
 
 def test_inspect_reports_no_cached_job_for_a_new_video(client, stub_inspect):
@@ -458,19 +459,24 @@ def test_languages_returns_the_picker_list(client):
 
 def test_delete_prunes_the_cached_audio(client, db, video):
     from app.config import settings
+    from app.services.separate import cleaned_cache_path
     from app.services.youtube import audio_cache_path
 
     job = finished_job(db, video, audio_stream_id="en-orig")
     cached = audio_cache_path(settings.audio_dir, video.video_id, "en-orig")
     cached.parent.mkdir(parents=True, exist_ok=True)
     cached.write_bytes(b"audio")
+    cleaned = cleaned_cache_path(settings.audio_dir, video.video_id, "en-orig")
+    cleaned.write_bytes(b"cleaned")
 
     assert client.delete(f"/api/jobs/{job.id}").status_code == 204
     assert not cached.exists()
+    assert not cleaned.exists()
 
 
 def test_delete_keeps_audio_another_job_still_uses(client, db, video):
     from app.config import settings
+    from app.services.separate import cleaned_cache_path
     from app.services.youtube import audio_cache_path
 
     doomed = finished_job(db, video, audio_stream_id="en-orig", target_lang="es")
@@ -478,11 +484,13 @@ def test_delete_keeps_audio_another_job_still_uses(client, db, video):
     cached = audio_cache_path(settings.audio_dir, video.video_id, "en-orig")
     cached.parent.mkdir(parents=True, exist_ok=True)
     cached.write_bytes(b"audio")
+    cleaned = cleaned_cache_path(settings.audio_dir, video.video_id, "en-orig")
+    cleaned.write_bytes(b"cleaned")
 
     assert client.delete(f"/api/jobs/{doomed.id}").status_code == 204
-    assert cached.exists()
+    assert cached.exists() and cleaned.exists()
     assert client.delete(f"/api/jobs/{keeper.id}").status_code == 204
-    assert not cached.exists()
+    assert not cached.exists() and not cleaned.exists()
 
 
 # Step validation
@@ -610,3 +618,99 @@ def test_regenerate_with_null_notes_clears_them(client, db, video):
 def test_a_job_shows_the_video_description(client, db, video):
     job = make_job(db, video.model_copy(update={"description": "About it."}))
     assert client.get(f"/api/jobs/{job.id}").json()["video"]["description"] == "About it."
+
+
+def test_job_out_and_summaries_carry_edited_and_isolated(client, db, video):
+    job = finished_job(db, video)
+    client.patch(f"/api/jobs/{job.id}/cues/1", json={"track": "llm-es", "text": "Buenas"})
+
+    one = client.get(f"/api/jobs/{job.id}").json()
+    assert one["edited"] is True and one["isolated"] is False
+    assert client.get("/api/jobs").json()["items"][0]["edited"] is True
+
+
+# Media
+
+
+def test_media_is_served_with_range_support(client, db, video):
+    from app.config import settings
+    from app.services.youtube import audio_cache_path
+
+    job = finished_job(db, video)
+    audio_cache_path(settings.audio_dir, video.video_id, None).write_bytes(bytes(range(100)))
+
+    r = client.get(f"/api/jobs/{job.id}/media/audio", headers={"Range": "bytes=0-9"})
+    assert r.status_code == 206
+    assert r.content == bytes(range(10))
+    assert r.headers["content-type"] == "audio/mp4"
+
+
+def test_video_is_served_with_its_own_type(client, db, video):
+    from app.config import settings
+
+    job = finished_job(db, video)
+    (settings.video_dir / f"{video.video_id}.480p.webm").write_bytes(b"v")
+
+    assert client.get(f"/api/jobs/{job.id}/media/video").headers["content-type"] == "video/webm"
+
+
+def test_missing_media_is_a_404(client, db, video):
+    job = finished_job(db, video)
+    r = client.get(f"/api/jobs/{job.id}/media/video")
+    assert r.status_code == 404
+    assert r.json()["message"] == "No video file for this job."
+
+
+def test_fetch_media_returns_the_job_with_its_media(client, db, video, monkeypatch):
+    from app.config import settings
+    from app.services import media
+    from app.services.youtube import audio_cache_path
+
+    def fake_audio(url, dest, stream_id=None):
+        path = audio_cache_path(settings.audio_dir, video.video_id, stream_id)
+        path.write_bytes(b"a")
+        return path
+
+    monkeypatch.setattr(media.youtube, "download_audio", fake_audio)
+    job = finished_job(db, video)
+
+    body = client.post(f"/api/jobs/{job.id}/media").json()
+    assert body["id"] == job.id
+    assert body["media"] == {"audio": True, "video": False, "cleaned": "none"}
+
+
+def test_fetch_media_reports_a_failed_download(client, db, video, monkeypatch):
+    from app.services import media
+    from app.services.youtube import DownloadFailedError
+
+    def fail(url, dest, stream_id=None):
+        raise DownloadFailedError("HTTP 403")
+
+    monkeypatch.setattr(media.youtube, "download_audio", fail)
+    job = finished_job(db, video)
+
+    r = client.post(f"/api/jobs/{job.id}/media")
+    assert r.status_code == 502 and r.json()["error"] == "download_failed"
+
+
+def test_deleting_the_last_job_for_a_video_removes_its_video(client, db, video):
+    from app.config import settings
+
+    doomed = finished_job(db, video, audio_stream_id="en-orig")
+    keeper = finished_job(db, video, audio_stream_id="es-dub")
+    clip = settings.video_dir / f"{video.video_id}.720p.mp4"
+    clip.write_bytes(b"v")
+
+    client.delete(f"/api/jobs/{doomed.id}")
+    assert clip.exists()
+    client.delete(f"/api/jobs/{keeper.id}")
+    assert not clip.exists()
+
+
+def test_settings_without_media_get_the_defaults(client, db):
+    from app.db.models import AppSettings
+
+    db.add(AppSettings(id=1, data={"transcription": {"model": "medium"}}))
+    db.commit()
+
+    assert client.get("/api/settings").json()["media"] == {"download_video": False, "max_height": 720}

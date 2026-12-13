@@ -42,7 +42,9 @@ def upgrade_schema(target: Engine) -> None:
     """Add columns that newer code expects and rewrite retired step names.
 
     create_all only makes missing tables, so a column added to a model later is
-    added here. New columns are nullable, since model defaults live in Python.
+    added here. A column with a server default gets it in the ALTER, so old
+    rows read that value; the rest are nullable, since model defaults live in
+    Python.
     Safe to run on every start.
     """
     from app.db import models  # noqa: F401  (registers the mappings)
@@ -56,7 +58,13 @@ def upgrade_schema(target: Engine) -> None:
             for column in table.columns:
                 if column.name not in present:
                     kind = column.type.compile(target.dialect)
-                    conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{column.name}" {kind}'))
+                    default = ""
+                    if column.server_default is not None:
+                        value = column.server_default.arg.compile(dialect=target.dialect)
+                        default = f" DEFAULT {value}"
+                    conn.execute(text(
+                        f'ALTER TABLE {table.name} ADD COLUMN "{column.name}" {kind}{default}'
+                    ))
 
         if existing.has_table("jobs"):
             for name in ("step", "error_step"):

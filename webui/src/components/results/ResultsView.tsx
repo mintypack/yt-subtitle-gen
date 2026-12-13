@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { ChevronDownIcon, CopyIcon, PencilIcon, SearchIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Cue, Job, Track } from '@/api/types'
@@ -17,6 +17,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useEditCue } from '@/hooks/useJobs'
 import { languageBadge } from '@/lib/lang'
+import { defaultTracks } from '@/lib/player'
 import { filterCues } from '@/lib/search'
 import { formatCueRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -35,17 +36,34 @@ function pairings(tracks: Track[]): Record<string, string> {
   return pairs
 }
 
-function defaultTracks(tracks: Track[]): string[] {
-  const generated = tracks.filter((track) => track.kind === 'generated')
-  return (generated.length > 0 ? generated : tracks).slice(0, 2).map((track) => track.id)
+/** Scroll a row into its scroll area only, leaving the page where it is. */
+function revealInList(row: HTMLElement) {
+  const viewport = row.closest<HTMLElement>('[data-slot="scroll-area-viewport"]')
+  if (!viewport) return
+  const r = row.getBoundingClientRect()
+  const v = viewport.getBoundingClientRect()
+  if (r.top < v.top) viewport.scrollTop += r.top - v.top
+  else if (r.bottom > v.bottom) viewport.scrollTop += r.bottom - v.bottom
 }
 
-export function ResultsView({ job }: { job: Job }) {
+interface Props {
+  job: Job
+  /** The cue playing or picked, by cue index. */
+  activeIndex: number | null
+  onSelect: (index: number) => void
+}
+
+export const ResultsView = memo(function ResultsView({ job, activeIndex, onSelect }: Props) {
   const [enabled, setEnabled] = useState(() => defaultTracks(job.tracks))
   const [query, setQuery] = useState('')
   const [diff, setDiff] = useState(false)
-  const [editMode, setEditMode] = useState(false)
   const [editing, setEditing] = useState<{ cue: Cue; track: Track } | null>(null)
+  const rows = useRef(new Map<number, HTMLDivElement>())
+
+  useEffect(() => {
+    const row = activeIndex === null ? undefined : rows.current.get(activeIndex)
+    if (row) revealInList(row)
+  }, [activeIndex])
 
   const editCue = useEditCue(job.id)
   const pairs = pairings(job.tracks)
@@ -110,15 +128,6 @@ export function ResultsView({ job }: { job: Job }) {
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-
-        <Button
-          variant={editMode ? 'default' : 'outline'}
-          onClick={() => setEditMode(!editMode)}
-          aria-pressed={editMode}
-        >
-          <PencilIcon data-icon="inline-start" />
-          Edit cues
-        </Button>
       </div>
 
       <TrackPicker
@@ -152,51 +161,70 @@ export function ResultsView({ job }: { job: Job }) {
         </div>
 
         <ScrollArea className="h-[32rem]">
-          <div className="grid gap-x-4 pr-3" style={gridTemplate}>
-            {visible.map((cue) => (
-              <div key={cue.index} className="contents">
+          <div className="flex flex-col gap-1 pr-3">
+            {visible.map((cue) => {
+              const active = cue.index === activeIndex
+              return (
                 <div
-                  className="col-span-full mt-3 flex items-center gap-2 first:mt-0"
-                  style={{ gridColumn: '1 / -1' }}
+                  key={cue.index}
+                  ref={(node) => {
+                    if (node) rows.current.set(cue.index, node)
+                    else rows.current.delete(cue.index)
+                  }}
+                  aria-current={active ? 'true' : undefined}
+                  onClick={() => onSelect(cue.index)}
+                  className={cn(
+                    'flex cursor-pointer flex-col gap-1 rounded-md p-2 hover:bg-muted/60',
+                    active && 'bg-muted hover:bg-muted',
+                  )}
                 >
-                  <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                    {formatCueRange(cue.start_ms, cue.end_ms)}
-                  </span>
-                  <span className="h-px flex-1 bg-border" />
-                </div>
-                {columns.map((track) => {
-                  const pairId = pairs[track.id]
-                  const content = (
-                    <CueText
-                      text={cue.text[track.id]}
-                      pair={pairId ? cue.text[pairId] : undefined}
-                      query={query}
-                      diff={diff}
-                    />
-                  )
-                  return editMode ? (
+                  <div className="flex items-center gap-2">
                     <button
-                      key={track.id}
                       type="button"
-                      onClick={() => setEditing({ cue, track })}
-                      className="rounded-md border-l-2 border-primary/40 px-2 py-1.5 text-left text-sm leading-relaxed hover:bg-muted"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        onSelect(cue.index)
+                      }}
+                      aria-label={`Jump to ${formatCueRange(cue.start_ms, cue.end_ms)}`}
+                      className="rounded-full bg-background px-2 py-0.5 font-mono text-xs text-muted-foreground"
                     >
-                      {content}
+                      {formatCueRange(cue.start_ms, cue.end_ms)}
                     </button>
-                  ) : (
-                    <div
-                      key={track.id}
-                      className="border-l-2 border-border px-2 py-1.5 text-sm leading-relaxed"
-                    >
-                      {content}
-                    </div>
-                  )
-                })}
-              </div>
-            ))}
+                    <span className="h-px flex-1 bg-border" />
+                    {active ? (
+                      <EditButton
+                        columns={columns}
+                        onEdit={(track) => setEditing({ cue, track })}
+                      />
+                    ) : null}
+                  </div>
+                  <div className="grid gap-x-4" style={gridTemplate}>
+                    {columns.map((track) => {
+                      const pairId = pairs[track.id]
+                      return (
+                        <div
+                          key={track.id}
+                          className="border-l-2 border-border px-2 py-1.5 text-sm leading-relaxed"
+                        >
+                          <CueText
+                            text={cue.text[track.id]}
+                            pair={pairId ? cue.text[pairId] : undefined}
+                            query={query}
+                            diff={diff}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
           </div>
         </ScrollArea>
       </Card>
+      <p className="text-xs text-muted-foreground">
+        Click a line to jump there. The list follows playback.
+      </p>
 
       {editing ? (
         <CueEditor
@@ -216,5 +244,44 @@ export function ResultsView({ job }: { job: Job }) {
         />
       ) : null}
     </div>
+  )
+})
+
+/** Edit the active line: straight to the editor for one column, a menu for several. */
+function EditButton({ columns, onEdit }: { columns: Track[]; onEdit: (track: Track) => void }) {
+  if (columns.length === 1) {
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={(event) => {
+          event.stopPropagation()
+          onEdit(columns[0])
+        }}
+      >
+        <PencilIcon data-icon="inline-start" />
+        Edit
+      </Button>
+    )
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild onClick={(event) => event.stopPropagation()}>
+        <Button size="sm" variant="outline">
+          <PencilIcon data-icon="inline-start" />
+          Edit
+          <ChevronDownIcon data-icon="inline-end" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+        <DropdownMenuGroup>
+          {columns.map((track) => (
+            <DropdownMenuItem key={track.id} onSelect={() => onEdit(track)}>
+              Edit {track.label} {languageBadge(track.lang)}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

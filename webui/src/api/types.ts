@@ -30,6 +30,7 @@ export interface CachedJob {
   created_at: string
   target_lang: string
   status: JobStatus
+  edited: boolean
 }
 
 export interface VideoMetadata {
@@ -89,6 +90,16 @@ export interface Cue {
   text: Record<string, string>
 }
 
+/** Which player files the backend keeps for a job. */
+export interface MediaState {
+  audio: boolean
+  video: boolean
+  /** none: not made from cleaned audio; missing: it was, but the file is gone. */
+  cleaned: 'none' | 'ready' | 'missing'
+}
+
+export type MediaKind = 'audio' | 'cleaned' | 'video'
+
 export interface Job {
   id: string
   video: VideoMetadata
@@ -103,6 +114,9 @@ export interface Job {
   error: JobError | null
   created_at: string
   context_notes: string | null
+  isolated: boolean
+  edited: boolean
+  media: MediaState
   tracks: Track[]
   cues: Cue[]
 }
@@ -119,6 +133,7 @@ export interface JobSummary {
   translate_mode: TranslateMode
   status: JobStatus
   created_at: string
+  edited: boolean
   tracks: Track[]
 }
 
@@ -171,10 +186,18 @@ export interface DefaultsSettings {
   save_folder: string
 }
 
+export type VideoHeight = 360 | 480 | 720 | 1080
+
+export interface MediaSettings {
+  download_video: boolean
+  max_height: VideoHeight
+}
+
 export interface Settings {
   llm: LLMSettingsOut
   transcription: TranscriptionSettings
   translation: TranslationSettings
+  media: MediaSettings
   defaults: DefaultsSettings
 }
 

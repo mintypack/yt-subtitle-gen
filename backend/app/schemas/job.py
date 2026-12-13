@@ -65,6 +65,16 @@ class RegenerateIn(BaseModel):
     context_notes: str | None = None
 
 
+class MediaOut(BaseModel):
+    """Which player files are on disk for a job."""
+
+    audio: bool = False
+    video: bool = False
+    # "none": the result was not made from cleaned audio; "missing": it was,
+    # but the file is gone.
+    cleaned: Literal["none", "ready", "missing"] = "none"
+
+
 class JobOut(BaseModel):
     id: str
     video: VideoMetadata
@@ -79,6 +89,9 @@ class JobOut(BaseModel):
     error: JobError | None = None
     created_at: datetime
     context_notes: str | None = None
+    isolated: bool = False
+    edited: bool = False
+    media: MediaOut = Field(default_factory=MediaOut)
     tracks: list[TrackOut] = Field(default_factory=list)
     cues: list[CueOut] = Field(default_factory=list)
 
@@ -97,6 +110,7 @@ class JobSummary(BaseModel):
     translate_mode: str
     status: JobStatus
     created_at: datetime
+    edited: bool = False
     tracks: list[TrackOut] = Field(default_factory=list)
 
 
@@ -144,6 +158,9 @@ def tracks_of(job) -> list[TrackOut]:
 
 def to_job_out(job) -> JobOut:
     """Full job including cues."""
+    # Imported here: the media service imports this module for MediaOut.
+    from app.services.media import media_state
+
     return JobOut(
         id=job.id,
         video=video_of(job),
@@ -158,6 +175,9 @@ def to_job_out(job) -> JobOut:
         error=error_of(job),
         created_at=job.created_at,
         context_notes=job.context_notes,
+        isolated=bool(job.isolated),
+        edited=bool(job.edited),
+        media=media_state(job),
         tracks=tracks_of(job),
         cues=[
             CueOut(index=c.index, start_ms=c.start_ms, end_ms=c.end_ms, text=c.text or {})
@@ -180,5 +200,6 @@ def to_job_summary(job) -> JobSummary:
         translate_mode=job.translate_mode,
         status=job.status,
         created_at=job.created_at,
+        edited=bool(job.edited),
         tracks=tracks_of(job),
     )

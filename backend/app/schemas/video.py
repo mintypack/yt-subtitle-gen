@@ -23,6 +23,7 @@ class CachedJob(BaseModel):
     created_at: datetime
     target_lang: str
     status: str
+    edited: bool = False
 
 
 class VideoMetadata(BaseModel):

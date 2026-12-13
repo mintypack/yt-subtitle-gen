@@ -22,6 +22,7 @@ def inspect_video(body: InspectRequest, db: Session = Depends(get_db)) -> VideoM
             created_at=previous.created_at,
             target_lang=previous.target_lang,
             status=previous.status,
+            edited=bool(previous.edited),
         )
     return meta
 

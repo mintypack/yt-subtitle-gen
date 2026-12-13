@@ -4,7 +4,7 @@ ORM tables: Job, Track, Cue and the single settings row.
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, String, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
@@ -60,6 +60,10 @@ class Job(Base):
     # changes translation can skip transcription.
     # Deferred: history lists load many jobs and never need it.
     transcript: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
+    # Whether the shown result was transcribed from cleaned (isolated) audio.
+    isolated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Whether any cue was edited by hand since the last result was written.
+    edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     tracks: Mapped[list["Track"]] = relationship(
         back_populates="job", cascade="all, delete-orphan", order_by="Track.pk"

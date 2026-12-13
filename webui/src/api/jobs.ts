@@ -1,5 +1,5 @@
 import { api, url } from './client'
-import type { Cue, Job, JobCreate, JobListParams, JobPage, OutputFormat } from './types'
+import type { Cue, Job, JobCreate, JobListParams, JobPage, MediaKind, OutputFormat } from './types'
 
 export function createJob(body: JobCreate) {
   return api.post<Job>('/jobs', body)
@@ -37,6 +37,16 @@ export function editCue(id: string, index: number, track: string, text: string) 
 /** Download is a plain navigation so the browser handles Content-Disposition. */
 export function downloadUrl(id: string, track: string, format: OutputFormat) {
   return url(`/jobs/${id}/download`, { track, format })
+}
+
+/** Download the job's audio, and its video when the setting is on. */
+export function fetchMedia(id: string) {
+  return api.post<Job>(`/jobs/${id}/media`)
+}
+
+/** A player file; the server answers Range requests so the browser can seek. */
+export function mediaUrl(id: string, kind: MediaKind) {
+  return url(`/jobs/${id}/media/${kind}`)
 }
 
 export function eventsUrl(id: string) {

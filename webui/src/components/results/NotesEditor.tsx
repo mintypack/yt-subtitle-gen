@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import { useConfirmRegenerate } from '@/hooks/useConfirmRegenerate'
 import { useRegenerateWithNotes } from '@/hooks/useJobs'
 
 /**
@@ -15,6 +16,7 @@ import { useRegenerateWithNotes } from '@/hooks/useJobs'
 export function NotesEditor({ job }: { job: Job }) {
   const [notes, setNotes] = useState(job.context_notes ?? '')
   const regenerate = useRegenerateWithNotes(job.id)
+  const { confirm, dialog } = useConfirmRegenerate()
   const live = job.status === 'queued' || job.status === 'running'
 
   return (
@@ -38,9 +40,11 @@ export function NotesEditor({ job }: { job: Job }) {
           className="w-fit"
           disabled={live || regenerate.isPending}
           onClick={() =>
-            regenerate.mutate(notes.trim() || null, {
-              onError: (error) => toast.error(error.message),
-            })
+            confirm(job.edited, () =>
+              regenerate.mutate(notes.trim() || null, {
+                onError: (error) => toast.error(error.message),
+              }),
+            )
           }
         >
           {regenerate.isPending ? (
@@ -50,6 +54,7 @@ export function NotesEditor({ job }: { job: Job }) {
           )}
           Save and regenerate
         </Button>
+        {dialog}
       </CardContent>
     </Card>
   )

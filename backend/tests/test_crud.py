@@ -238,3 +238,31 @@ def test_a_cue_edit_updates_the_matching_transcript_line(db, video):
 
     db.refresh(job)
     assert job.transcript["segments"][0][2] == "fixed"
+
+
+def _job_with_one_cue(db, video):
+    job = crud.create_job(db, video, params())
+    crud.replace_result(
+        db, job, tracks=[], cues=[dict(index=1, start_ms=0, end_ms=1000, text={"llm-en": "hi"})]
+    )
+    return job
+
+
+def test_an_edit_marks_the_job_edited(db, video):
+    job = _job_with_one_cue(db, video)
+    assert job.edited is False
+    crud.edit_cue(db, job.id, 1, track="llm-en", text="Hello")
+    assert crud.get_job(db, job.id).edited is True
+
+
+def test_an_edit_of_an_unknown_cue_leaves_edited_alone(db, video):
+    job = _job_with_one_cue(db, video)
+    crud.edit_cue(db, job.id, 9, track="llm-en", text="Hello")
+    assert crud.get_job(db, job.id).edited is False
+
+
+def test_a_new_result_clears_edited(db, video):
+    job = _job_with_one_cue(db, video)
+    crud.edit_cue(db, job.id, 1, track="llm-en", text="Hello")
+    crud.replace_result(db, job, tracks=[], cues=[])
+    assert crud.get_job(db, job.id).edited is False

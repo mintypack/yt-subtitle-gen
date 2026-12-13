@@ -1,4 +1,4 @@
-import type { Job } from '@/api/types'
+import type { Cue, Job } from '@/api/types'
 
 type ResultState = Pick<Job, 'status' | 'cues'>
 
@@ -20,4 +20,20 @@ export function rerunNotice(job: ResultState): string | null {
 /** Whether a canceled job has no earlier result to show in its place. */
 export function canceledWithoutResult(job: ResultState): boolean {
   return job.status === 'canceled' && job.cues.length === 0
+}
+
+/** A job with one track of one cue rewritten, marked as edited by hand. */
+export function withCueEdit<T extends { edited: boolean; cues: Cue[] }>(
+  job: T,
+  index: number,
+  track: string,
+  text: string,
+): T {
+  return {
+    ...job,
+    edited: true,
+    cues: job.cues.map((cue) =>
+      cue.index === index ? { ...cue, text: { ...cue.text, [track]: text } } : cue,
+    ),
+  }
 }

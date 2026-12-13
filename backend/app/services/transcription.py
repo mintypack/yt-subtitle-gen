@@ -208,7 +208,6 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
                language: str | None = None,
                min_speakers: int | None = None,
                max_speakers: int | None = None,
-               isolate_vocals: bool = False,
                word_alignment: bool = True,
                chunk_size: int = 5,
                max_word_s: float = 1.0,
@@ -217,8 +216,7 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
 
     Runs WhisperX: faster-whisper ASR, wav2vec2 forced alignment
     for word-level timestamps, and optional pyannote diarization for speaker
-    labels. Demucs vocal isolation can be enabled for music- or noise-heavy
-    audio before ASR.
+    labels.
 
     Args:
         audio_path: Path to the input audio file.
@@ -228,8 +226,6 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
         diarize: Whether to run speaker diarization.
         min_speakers: Lower bound on speaker count, or None to let pyannote decide.
         max_speakers: Upper bound on speaker count, or None for no limit.
-        isolate_vocals: Whether to run Demucs vocal isolation before ASR. Helps
-            on music- or noise-heavy audio; leave off for clean speech to save time.
         word_alignment: Whether to run forced alignment for word-level timings.
         chunk_size: Longest stretch of audio, in seconds, Whisper hears as one
             segment.
@@ -251,19 +247,7 @@ def transcribe(audio_path: str | Path, model_size: str = "large-v3", device: str
 
     import whisperx
 
-    if isolate_vocals:
-        from app.services.separate import isolate_vocals as run_demucs
-
-        if on_step:
-            on_step("isolate")
-        print("Isolating vocals with Demucs")
-        vocals_path = run_demucs(audio_path, device=device)
-        try:
-            audio = whisperx.load_audio(str(vocals_path))
-        finally:
-            vocals_path.unlink(missing_ok=True)
-    else:
-        audio = whisperx.load_audio(str(audio_path))
+    audio = whisperx.load_audio(str(audio_path))
 
     # ASR
     if on_step:
@@ -307,21 +291,17 @@ if __name__ == "__main__":
     load_dotenv()
     paths = [a for a in sys.argv[1:] if not a.startswith("--")]
     diarize = "--diarize" in sys.argv
-    isolate_vocals = "--isolate-vocals" in sys.argv and "--no-isolate-vocals" not in sys.argv
     audio = Path(paths[0])
 
     lang_index = sys.argv.index('--language') + 1 if '--language' in sys.argv else None
     if lang_index and lang_index < len(sys.argv):
         language = sys.argv[lang_index]
-        segments, language = transcribe(audio, diarize=diarize, language=language,
-                                        isolate_vocals=isolate_vocals)
+        segments, language = transcribe(audio, diarize=diarize, language=language)
     else:
         language = None
-        segments, language = transcribe(audio, diarize=diarize,
-                                        isolate_vocals=isolate_vocals)
+        segments, language = transcribe(audio, diarize=diarize)
 
     srt_path = audio.with_suffix(".srt")
     write_srt(segments, srt_path)
-    print(f"Language: {language}  diarization: {'on' if diarize else 'off'}  "
-          f"vocal isolation: {'on' if isolate_vocals else 'off'}")
+    print(f"Language: {language}  diarization: {'on' if diarize else 'off'}")
     print(f"Wrote {len(segments)} segments to {srt_path}")

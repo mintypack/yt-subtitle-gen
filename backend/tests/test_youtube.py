@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from app.services import youtube
@@ -351,3 +353,109 @@ def test_download_audio_redownloads_an_empty_cached_file(tmp_path, monkeypatch):
         youtube.download_audio(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path, "en-orig"
         )
+
+
+# Downloads land whole, one at a time
+
+
+class FakeYDL:
+    """A yt-dlp stand-in that writes the file its outtmpl names, slowly."""
+
+    calls = 0
+    seen_opts: list[dict] = []
+    check = None
+
+    def __init__(self, opts):
+        self.opts = opts
+        FakeYDL.seen_opts.append(opts)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def extract_info(self, url, download=True):
+        import time
+        from pathlib import Path
+
+        FakeYDL.calls += 1
+        if FakeYDL.check:
+            FakeYDL.check()
+        time.sleep(0.1)
+        ext = "m4a" if "postprocessors" in self.opts else "mp4"
+        out = Path(self.opts["outtmpl"].replace("%(id)s", "dQw4w9WgXcQ").replace("%(ext)s", ext))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"media")
+        return {"id": "dQw4w9WgXcQ"}
+
+
+@pytest.fixture
+def fake_ydl(monkeypatch):
+    import yt_dlp
+
+    FakeYDL.calls = 0
+    FakeYDL.seen_opts = []
+    FakeYDL.check = None
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    return FakeYDL
+
+
+URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+
+def test_concurrent_audio_downloads_run_yt_dlp_once(tmp_path, fake_ydl):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(2) as pool:
+        got = list(pool.map(lambda _: youtube.download_audio(URL, tmp_path, None), range(2)))
+
+    assert fake_ydl.calls == 1
+    assert got[0] == got[1] == youtube.audio_cache_path(tmp_path, "dQw4w9WgXcQ", None)
+    assert got[0].read_bytes() == b"media"
+
+
+def test_a_download_in_progress_is_not_in_the_cache(tmp_path, fake_ydl):
+    final = youtube.audio_cache_path(tmp_path, "dQw4w9WgXcQ", None)
+    seen = []
+    fake_ydl.check = lambda: seen.append(final.exists())
+
+    youtube.download_audio(URL, tmp_path, None)
+
+    assert seen == [False]
+    # yt-dlp converts in place, so it must write somewhere other than the cache.
+    assert Path(fake_ydl.seen_opts[0]["outtmpl"]).parent != tmp_path
+    assert final.exists()
+    assert [p.name for p in tmp_path.iterdir()] == [final.name]
+
+
+def test_download_video_asks_for_a_browser_safe_codec_under_the_height(tmp_path, fake_ydl):
+    got = youtube.download_video(URL, tmp_path, 480)
+
+    opts = fake_ydl.seen_opts[0]
+    assert opts["format"] == (
+        "bestvideo[height<=480][vcodec^=avc1]/bestvideo[height<=480][vcodec^=vp09]"
+        "/bestvideo[height<=480][vcodec^=vp9]"
+    )
+    assert opts["outtmpl"].endswith("%(id)s.480p.%(ext)s")
+    assert got == tmp_path / "dQw4w9WgXcQ.480p.mp4"
+    assert [p.name for p in tmp_path.iterdir()] == [got.name]
+
+
+def test_download_video_reuses_a_file_on_disk(tmp_path, fake_ydl):
+    (tmp_path / "dQw4w9WgXcQ.720p.mp4").write_bytes(b"x")
+
+    assert youtube.download_video(URL, tmp_path, 480) == tmp_path / "dQw4w9WgXcQ.720p.mp4"
+    assert fake_ydl.calls == 0
+
+
+def test_video_cache_path_ignores_partial_and_empty_files(tmp_path):
+    (tmp_path / "abc.720p.mp4.part").write_bytes(b"x")
+    (tmp_path / "abc.480p.mp4").write_bytes(b"")
+    assert youtube.video_cache_path(tmp_path, "abc") is None
+
+
+def test_video_cache_path_prefers_the_highest_resolution(tmp_path):
+    (tmp_path / "abc.480p.mp4").write_bytes(b"x")
+    (tmp_path / "abc.1080p.webm").write_bytes(b"x")
+    assert youtube.video_cache_path(tmp_path, "abc") == tmp_path / "abc.1080p.webm"

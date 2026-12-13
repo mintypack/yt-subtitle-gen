@@ -1,6 +1,6 @@
 import type { ModelInfo, ReasoningEffort } from '@/api/types'
 
-const ALL: ReasoningEffort[] = ['default', 'none', 'low', 'medium', 'high']
+const ALL: ReasoningEffort[] = ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']
 
 /**
  * The reasoning efforts worth offering for a model. A model missing from the

@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from app.services.llm import LLMClient, LLMError
+from app.services.llm import OPENROUTER_EFFORTS, LLMClient, LLMError
 
 
 def client_with(handler, provider="openrouter", api_key="k", base_url="https://api.test/v1"):
@@ -294,3 +294,13 @@ def test_list_models_reads_limits_and_the_default_effort():
 
     model = run(client_with(handler).list_models())[0]
     assert (model.context_length, model.max_output, model.default_effort) == (128000, 4096, "medium")
+
+
+def test_a_catalogue_without_reasoning_info_offers_the_openrouter_efforts():
+    def handler(request):
+        return httpx.Response(200, json={"data": [{"id": "claude-x"}, {"id": "gpt-y"}]})
+
+    models = run(client_with(handler).list_models())
+
+    assert [m.efforts for m in models] == [list(OPENROUTER_EFFORTS)] * 2
+    assert OPENROUTER_EFFORTS == ("none", "minimal", "low", "medium", "high", "xhigh")

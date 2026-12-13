@@ -15,7 +15,15 @@ const model = (over: Partial<ModelInfo>): ModelInfo => ({
 
 describe('effortOptions', () => {
   it('offers every effort when the model is not in the list', () => {
-    expect(effortOptions(undefined)).toEqual(['default', 'none', 'low', 'medium', 'high'])
+    expect(effortOptions(undefined)).toEqual([
+      'default',
+      'none',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
   })
 
   it('offers only the default for a model that does not reason', () => {
@@ -27,6 +35,7 @@ describe('effortOptions', () => {
       'default',
       'low',
       'high',
+      'xhigh',
     ])
   })
 

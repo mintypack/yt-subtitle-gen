@@ -15,6 +15,8 @@ from app.schemas.settings import ConnectionTestResult, ModelInfo, SettingsIn
 # https://openrouter.ai/docs/app-attribution
 APP_URL = "https://github.com/mintypack/yt-subtitle-gen"
 APP_TITLE = "yt-subtitle-gen"
+# Reasoning efforts OpenRouter accepts, lowest first.
+OPENROUTER_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 
 
 class LLMError(Exception):
@@ -131,17 +133,20 @@ class LLMClient:
             LLMError: The request failed.
         """
         data = await self._get("/models")
+        items = data.get("data") or []
+        # An endpoint that describes no model's reasoning gets OpenRouter's levels for all.
+        fallback = None if any("reasoning" in item for item in items) else list(OPENROUTER_EFFORTS)
         return [
             ModelInfo(
                 id=item["id"],
                 name=item.get("name"),
-                efforts=(item.get("reasoning") or {}).get("supported_efforts"),
+                efforts=(item.get("reasoning") or {}).get("supported_efforts", fallback),
                 effort_required=bool((item.get("reasoning") or {}).get("mandatory")),
                 default_effort=(item.get("reasoning") or {}).get("default_effort"),
                 max_output=(item.get("top_provider") or {}).get("max_completion_tokens"),
                 context_length=item.get("context_length"),
             )
-            for item in data.get("data") or []
+            for item in items
             if item.get("id")
         ]
 

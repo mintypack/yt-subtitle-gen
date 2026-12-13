@@ -167,7 +167,7 @@ export interface TranscriptionSettings {
   isolate_vocals: boolean
 }
 
-export type ReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high'
+export type ReasoningEffort = 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 
 export interface TranslationSettings {
   model: string

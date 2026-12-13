@@ -35,9 +35,11 @@ const VIDEO_HEIGHTS: VideoHeight[] = [360, 480, 720, 1080]
 const EFFORT_LABELS: Record<ReasoningEffort, string> = {
   default: 'Model default',
   none: 'None',
+  minimal: 'Minimal',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
+  xhigh: 'Extra high',
 }
 
 /** The api key is write-only, so the draft tracks it separately from the loaded doc. */

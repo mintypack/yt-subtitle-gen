@@ -32,7 +32,7 @@ class TranscriptionSettings(BaseModel):
     isolate_vocals: bool = False
 
 
-ReasoningEffort = Literal["default", "none", "low", "medium", "high"]
+ReasoningEffort = Literal["default", "none", "minimal", "low", "medium", "high", "xhigh"]
 
 
 class TranslationSettings(BaseModel):

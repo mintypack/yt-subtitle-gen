@@ -714,3 +714,10 @@ def test_settings_without_media_get_the_defaults(client, db):
     db.commit()
 
     assert client.get("/api/settings").json()["media"] == {"download_video": False, "max_height": 720}
+
+
+def test_put_settings_accepts_every_openrouter_effort(client):
+    for effort in ("minimal", "xhigh"):
+        response = client.put("/api/settings", json={"translation": {"reasoning_effort": effort}})
+        assert response.status_code == 200
+        assert client.get("/api/settings").json()["translation"]["reasoning_effort"] == effort

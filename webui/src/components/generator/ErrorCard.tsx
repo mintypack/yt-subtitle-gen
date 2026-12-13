@@ -3,7 +3,7 @@ import type { JobError } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
-/** Titles for the codes backend/app/worker/pipeline.py::_classify can produce. */
+/** Titles for the codes from backend/app/worker/pipeline.py::_classify and startup recovery. */
 const TITLES: Record<string, string> = {
   url: 'That link did not work',
   private: 'Video unavailable',
@@ -11,6 +11,7 @@ const TITLES: Record<string, string> = {
   translate: 'Translation failed',
   network: 'Could not reach the provider',
   transcribe: 'Transcription failed',
+  interrupted: 'Interrupted by a restart',
 }
 
 interface Props {

@@ -7,6 +7,7 @@ import {
   getJob,
   listJobs,
   regenerateJob,
+  regenerateWithNotes,
 } from '@/api/jobs'
 import type { Cue, Job, JobCreate, JobListParams } from '@/api/types'
 import { jobKey, jobsKey } from './keys'
@@ -53,6 +54,17 @@ function useJobAction<T>(action: (id: string) => Promise<T>) {
 
 export const useCancelJob = () => useJobAction(cancelJob)
 export const useRegenerateJob = () => useJobAction(regenerateJob)
+
+export function useRegenerateWithNotes(jobId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (contextNotes: string | null) => regenerateWithNotes(jobId, contextNotes),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: jobKey(jobId) })
+      queryClient.invalidateQueries({ queryKey: jobsKey() })
+    },
+  })
+}
 export const useDeleteJob = () => useJobAction(deleteJob)
 
 export function useEditCue(jobId: string) {

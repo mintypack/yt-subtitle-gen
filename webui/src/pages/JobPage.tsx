@@ -3,6 +3,7 @@ import { ArrowLeftIcon, ExternalLinkIcon, RotateCwIcon } from 'lucide-react'
 import { ErrorCard } from '@/components/generator/ErrorCard'
 import { ProgressView } from '@/components/generator/ProgressView'
 import { VideoCard } from '@/components/generator/VideoCard'
+import { NotesEditor } from '@/components/results/NotesEditor'
 import { ResultsView } from '@/components/results/ResultsView'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -93,6 +94,8 @@ export function JobPage() {
       ) : null}
 
       {hasResult(job) ? <ResultsView job={job} /> : null}
+
+      {job.translate_mode === 'llm' ? <NotesEditor key={job.id} job={job} /> : null}
     </div>
   )
 }

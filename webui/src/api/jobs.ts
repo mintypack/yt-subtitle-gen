@@ -21,6 +21,11 @@ export function regenerateJob(id: string) {
   return api.post<Job>(`/jobs/${id}/regenerate`)
 }
 
+/** Regenerate after replacing the job's context notes; null clears them. */
+export function regenerateWithNotes(id: string, contextNotes: string | null) {
+  return api.post<Job>(`/jobs/${id}/regenerate`, { context_notes: contextNotes })
+}
+
 export function deleteJob(id: string) {
   return api.delete<void>(`/jobs/${id}`)
 }

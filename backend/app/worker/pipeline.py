@@ -1,5 +1,5 @@
 """
-The generation run: fetch, transcribe, align, verify, translate, review, build.
+The generation run: fetch, isolate, transcribe, align, translate, build.
 
 Runs on the event loop but pushes the blocking GPU and yt-dlp work into a
 thread so the HTTP layer keeps answering. Progress is written to the database
@@ -15,6 +15,7 @@ from app.config import settings
 from app.db import crud
 from app.db.session import SessionLocal
 from app.events import bus
+from app.schemas.settings import ModelInfo
 from app.services import llm, transcription, translation, youtube
 from app.services.llm import LLMError
 from app.services.subtitles import Segment
@@ -22,6 +23,10 @@ from app.services.youtube import DownloadFailedError, InvalidURLError, VideoUnav
 from app.worker.queue import job_queue
 
 logger = logging.getLogger(__name__)
+
+
+# Bump when transcription output changes, so cached transcripts are redone.
+TRANSCRIPT_VERSION = 1
 
 
 class Cancelled(Exception):
@@ -69,7 +74,13 @@ async def _generate(db, job) -> None:
     source_lang = job.source_lang if job.source_lang != "auto" else None
 
     # fetch and transcribe
-    if job.transcribe_mode == "whisper":
+    key = _transcript_key(job, cfg)
+    cached = job.transcript if job.transcript and job.transcript.get("key") == key else None
+    if job.transcribe_mode == "whisper" and cached is not None:
+        # Only translation inputs changed, so the last transcript still holds.
+        segments = [Segment(start, end, text, speaker) for start, end, text, speaker in cached["segments"]]
+        detected_lang = cached["lang"]
+    elif job.transcribe_mode == "whisper":
         # Whisper detects the language from the first 30 seconds only, which is
         # unreliable on music-heavy openings, so prefer the language of the audio
         # track being downloaded. Scoped to this branch: _existing_track reads
@@ -93,6 +104,12 @@ async def _generate(db, job) -> None:
             # before touching the session or the event bus.
             on_step=lambda name: loop.call_soon_threadsafe(_set_step, db, job, name),
         )
+        job.transcript = {
+            "key": key,
+            "lang": detected_lang,
+            "segments": [[s.start, s.end, s.text, s.speaker] for s in segments],
+        }
+        db.commit()
     else:
         lang, kind = _existing_track(job.url, source_lang)
         segments = await asyncio.to_thread(youtube.fetch_captions, job.url, lang, kind)
@@ -100,51 +117,41 @@ async def _generate(db, job) -> None:
 
     _check_cancel(job.id)
     detected_lang = detected_lang or source_lang or "und"
-    texts = [s.text for s in segments]
+    raw_texts = [s.text for s in segments]
+    texts = raw_texts
     client = llm.client_from_settings(cfg)
 
-    # verify
-    if texts and cfg.transcription.verify_with_api:
-        _set_step(db, job, "verify")
-        texts = await translation.proofread(
-            client,
-            cfg.transcription.verify_model,
-            texts,
-            language=detected_lang,
-            batch_size=cfg.translation.batch_size,
-            on_progress=lambda done, total: _set_progress(db, job, done, total),
-        )
-        _check_cancel(job.id)
-
     # translate
-    translated = await _translate_step(db, job, cfg, client, segments, texts, detected_lang)
+    try:
+        translated = await _translate_step(db, job, cfg, client, segments, detected_lang)
+    except Exception as exc:
+        # On a first run, keep the transcript visible instead of showing nothing.
+        # A job with an earlier result keeps that result untouched.
+        if not isinstance(exc, Cancelled) and not job.cues:
+            tracks, cues = _build_result(job, detected_lang, segments, raw_texts, None)
+            crud.replace_result(db, job, tracks, cues)
+        raise
+    if translated is not None and job.translate_mode == "llm":
+        texts = translated.sources
+        translated = translated.texts
     _check_cancel(job.id)
-
-    # review
-    if translated is not None and job.translate_mode == "llm" and cfg.translation.review_pass:
-        _set_step(db, job, "review")
-        translated = await translation.review(
-            client,
-            cfg.translation.review_model,
-            texts,
-            translated,
-            target_lang=job.target_lang,
-            batch_size=cfg.translation.batch_size,
-            on_progress=lambda done, total: _set_progress(db, job, done, total),
-        )
-        _check_cancel(job.id)
 
     # build
     _set_step(db, job, "build")
-    tracks, cues = _build_result(job, detected_lang, segments, texts, translated)
+    original = raw_texts if texts != raw_texts else None
+    tracks, cues = _build_result(job, detected_lang, segments, texts, translated, original)
     crud.replace_result(db, job, tracks, cues)
     crud.set_progress(db, job, len(cues), len(cues))
     crud.set_status(db, job, "done", step="build")
     bus.publish(job.id, {"type": "done", "job_id": job.id})
 
 
-async def _translate_step(db, job, cfg, client, segments, texts, detected_lang) -> list[str] | None:
-    """Produce the target language lines, or None when there is nothing to do."""
+async def _translate_step(db, job, cfg, client, segments, detected_lang):
+    """Produce the target language lines, or None when there is nothing to do.
+
+    Returns a list of lines for a reused YouTube caption, a Translation for an
+    LLM translation (which may carry corrected source lines), or None.
+    """
     if job.translate_mode == "none":
         # Transcript only, so the target language is ignored.
         return None
@@ -155,21 +162,47 @@ async def _translate_step(db, job, cfg, client, segments, texts, detected_lang) 
         other = await asyncio.to_thread(youtube.fetch_captions, job.url, lang, kind)
         return _align_texts(segments, other)
 
-    if job.target_lang == detected_lang or not texts:
+    if job.target_lang == detected_lang or not segments:
         # Nothing to translate, the transcript is already in the target language.
         return None
 
     _set_step(db, job, "translate")
+    settings_ = cfg.translation
+    options = translation.TranslateOptions(
+        model=settings_.model,
+        instructions=(
+            settings_.custom_instructions
+            if settings_.custom_instructions_on
+            else translation.BUILTIN_INSTRUCTIONS
+        ),
+        temperature=settings_.temperature if settings_.set_temperature else None,
+        reasoning_effort=None if settings_.reasoning_effort == "default" else settings_.reasoning_effort,
+        # Corrections only make sense for a Whisper transcript, never a published caption.
+        fix_source=settings_.fix_misheard and job.transcribe_mode == "whisper",
+    )
+    context = translation.VideoContext(
+        title=job.title, channel=job.channel, description=job.description, notes=job.context_notes
+    )
     return await translation.translate(
         client,
-        cfg.translation.model,
-        texts,
-        target_lang=job.target_lang,
-        source_lang=detected_lang,
-        temperature=cfg.translation.temperature,
-        batch_size=cfg.translation.batch_size,
+        segments,
+        detected_lang,
+        job.target_lang,
+        context,
+        options,
+        model_info=await _model_info(client, settings_.model),
         on_progress=lambda done, total: _set_progress(db, job, done, total),
+        check_cancel=lambda: _check_cancel(job.id),
     )
+
+
+async def _model_info(client, model_id: str) -> ModelInfo | None:
+    """The model's limits from the provider, or None when it does not say."""
+    try:
+        models = await client.list_models()
+    except LLMError:
+        return None
+    return next((m for m in models if m.id == model_id), None)
 
 
 def _existing_track(url: str, lang: str | None) -> tuple[str, str]:
@@ -225,8 +258,28 @@ def _align_texts(base: list[Segment], other: list[Segment]) -> list[str]:
     return [" ".join(parts) for parts in buckets]
 
 
-def _build_result(job, source_lang: str, segments, texts, translated):
-    """Assemble the track list and the cue rows for one finished job."""
+def _transcript_key(job, cfg) -> dict:
+    """The inputs a cached transcript depends on; any change reruns Whisper."""
+    t = cfg.transcription
+    return {
+        "version": TRANSCRIPT_VERSION,
+        "transcribe_mode": job.transcribe_mode,
+        "audio_stream_id": job.audio_stream_id,
+        "source_lang": job.source_lang,
+        "model": t.model,
+        "compute_type": t.compute_type,
+        "word_alignment": t.word_alignment,
+        "diarize": t.diarize,
+        "isolate_vocals": t.isolate_vocals,
+    }
+
+
+def _build_result(job, source_lang: str, segments, texts, translated, original=None):
+    """Assemble the track list and the cue rows for one finished job.
+
+    original holds the Whisper lines before the model's corrections, kept as
+    their own track so the changes stay visible; None when nothing changed.
+    """
     if job.transcribe_mode == "whisper":
         source_track = _track(f"wh-{source_lang}", "Whisper", source_lang, "generated", "whisper")
     else:
@@ -245,11 +298,20 @@ def _build_result(job, source_lang: str, segments, texts, translated):
             )
         tracks.append(target_track)
 
+    original_track = None
+    if original is not None:
+        original_track = _track(
+            f"wh-raw-{source_lang}", "Whisper (original)", source_lang, "original", "whisper"
+        )
+        tracks.append(original_track)
+
     cues = []
     for index, segment in enumerate(segments):
         text = {source_track["id"]: texts[index]}
         if target_track is not None:
             text[target_track["id"]] = translated[index]
+        if original_track is not None:
+            text[original_track["id"]] = original[index]
         cues.append(
             {
                 "index": index + 1,
@@ -273,7 +335,7 @@ def _classify(exc: Exception) -> tuple[str, str]:
         return "private", str(exc)
     if isinstance(exc, DownloadFailedError):
         return "fetch", str(exc)
-    if isinstance(exc, LLMError):
+    if isinstance(exc, (LLMError, translation.TranslationError)):
         return "translate", str(exc)
     if isinstance(exc, httpx.HTTPError):
         return "network", str(exc)

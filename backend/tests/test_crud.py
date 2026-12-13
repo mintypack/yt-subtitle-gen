@@ -169,7 +169,7 @@ def test_get_settings_returns_defaults_when_nothing_saved(db):
 
     assert stored.llm.provider == "openrouter"
     assert stored.llm.api_key is None
-    assert stored.translation.batch_size == 40
+    assert stored.translation.reasoning_effort == "default"
 
 
 def test_save_settings_keeps_the_existing_api_key_when_omitted(db):
@@ -205,3 +205,36 @@ def test_fail_interrupted_marks_live_jobs_failed(db, video):
         assert job.error_code == "interrupted"
     db.refresh(finished)
     assert finished.status == "done"
+
+
+def test_a_cue_edit_does_not_touch_a_transcript_from_another_whisper_run(db, video):
+    job = crud.create_job(db, video, params())
+    crud.replace_result(
+        db, job,
+        [{"id": "wh-ja", "label": "Whisper", "lang": "ja", "kind": "generated", "source": "whisper"}],
+        [{"index": 1, "start_ms": 0, "end_ms": 1000, "text": {"wh-ja": "old"}}],
+    )
+    # A later run with other settings cached a differently segmented transcript.
+    job.transcript = {"key": {}, "lang": "ja", "segments": [[0.0, 2.5, "new", None]]}
+    db.commit()
+
+    crud.edit_cue(db, job.id, 1, "wh-ja", "fixed")
+
+    db.refresh(job)
+    assert job.transcript["segments"][0][2] == "new"
+
+
+def test_a_cue_edit_updates_the_matching_transcript_line(db, video):
+    job = crud.create_job(db, video, params())
+    crud.replace_result(
+        db, job,
+        [{"id": "wh-ja", "label": "Whisper", "lang": "ja", "kind": "generated", "source": "whisper"}],
+        [{"index": 1, "start_ms": 500, "end_ms": 1500, "text": {"wh-ja": "old"}}],
+    )
+    job.transcript = {"key": {}, "lang": "ja", "segments": [[0.5, 1.5, "old", None]]}
+    db.commit()
+
+    crud.edit_cue(db, job.id, 1, "wh-ja", "fixed")
+
+    db.refresh(job)
+    assert job.transcript["segments"][0][2] == "fixed"

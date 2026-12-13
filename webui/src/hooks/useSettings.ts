@@ -1,5 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getSettings, listLanguages, listModels, saveSettings, testConnection } from '@/api/settings'
+import {
+  getBuiltinInstructions,
+  getSettings,
+  listLanguages,
+  listModels,
+  saveSettings,
+  testConnection,
+} from '@/api/settings'
 import type { SettingsInput } from '@/api/types'
 import { languagesKey, modelsKey, settingsKey } from './keys'
 
@@ -38,6 +45,16 @@ export function useLanguages() {
   return useQuery({
     queryKey: languagesKey(),
     queryFn: listLanguages,
+    staleTime: Infinity,
+  })
+}
+
+/** The built-in translation instructions, for "Reset to built-in". */
+export function useBuiltinInstructions() {
+  return useQuery({
+    queryKey: ['translation-instructions'],
+    queryFn: getBuiltinInstructions,
+    select: (data) => data.builtin,
     staleTime: Infinity,
   })
 }

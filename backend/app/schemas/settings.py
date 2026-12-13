@@ -6,7 +6,7 @@ The API key is write-only: it is accepted on PUT and never sent back on GET.
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 Provider = Literal["openrouter", "ollama"]
 
@@ -30,16 +30,29 @@ class TranscriptionSettings(BaseModel):
     word_alignment: bool = True
     diarize: bool = False
     isolate_vocals: bool = False
-    verify_with_api: bool = False
-    verify_model: str = "google/gemini-3.5-flash-lite"
+
+
+ReasoningEffort = Literal["default", "none", "low", "medium", "high"]
 
 
 class TranslationSettings(BaseModel):
     model: str = "google/gemini-3.5-flash-lite"
+    # Ask the model to correct misheard words in a Whisper transcript too.
+    fix_misheard: bool = False
+    # Off leaves temperature out of the request, so the provider default applies.
+    set_temperature: bool = False
     temperature: float = 0.3
-    batch_size: int = 40
-    review_pass: bool = False
-    review_model: str = "google/gemini-3.5-flash-lite"
+    # "default" sends no reasoning setting.
+    reasoning_effort: ReasoningEffort = "default"
+    # On replaces the built-in style instructions; the app's own rules still apply.
+    custom_instructions_on: bool = False
+    custom_instructions: str = ""
+
+    @model_validator(mode="after")
+    def _instructions_present(self) -> "TranslationSettings":
+        if self.custom_instructions_on and not self.custom_instructions.strip():
+            raise ValueError("Custom translation instructions are on but empty.")
+        return self
 
 
 class DefaultsSettings(BaseModel):
@@ -71,6 +84,15 @@ class ConnectionTestResult(BaseModel):
 class ModelInfo(BaseModel):
     id: str
     name: str | None = None
+    # Reasoning efforts the model accepts; None when the provider does not say.
+    efforts: list[str] | None = None
+    # The model always reasons, so an effort of "none" is rejected.
+    effort_required: bool = False
+    # The effort the model uses when none is sent.
+    default_effort: str | None = None
+    # Most output tokens one reply may have, reasoning included.
+    max_output: int | None = None
+    context_length: int | None = None
 
 
 def to_settings_out(stored: SettingsIn) -> SettingsOut:

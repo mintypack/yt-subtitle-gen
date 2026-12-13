@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import { Textarea } from '@/components/ui/textarea'
 import { useLanguages } from '@/hooks/useSettings'
 import { defaultCaptionLang } from '@/lib/captions'
 import { languageName } from '@/lib/lang'
@@ -42,6 +43,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
   const [audioStreamId, setAudioStreamId] = useState<string | null>(original?.id ?? null)
   const [langOverride, setLangOverride] = useState<string | null>(null)
   const [targetLang, setTargetLang] = useState(settings?.defaults.target_lang ?? 'en')
+  const [contextNotes, setContextNotes] = useState('')
 
   // The picked audio track is what Whisper will hear, so its language is a better
   // default than the video's own tag, which describes the original upload. Derived
@@ -166,6 +168,22 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
         onTranslateMode={setTranslateMode}
       />
 
+      {effectiveTranslateMode === 'llm' ? (
+        <Field>
+          <FieldLabel htmlFor="context-notes">Context notes</FieldLabel>
+          <Textarea
+            id="context-notes"
+            rows={3}
+            placeholder="Names, game or show terms, who is speaking. Optional."
+            value={contextNotes}
+            onChange={(event) => setContextNotes(event.target.value)}
+          />
+          <FieldDescription>
+            Sent to the translator with the title and description, to get names and terms right.
+          </FieldDescription>
+        </Field>
+      ) : null}
+
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-dashed border-border px-4 py-3">
         <p className="text-sm">{summary}.</p>
         <Button
@@ -180,6 +198,7 @@ export function MetadataPhase({ video, settings, onSubmit, submitting }: Props) 
               target_lang: transcribeOnly ? transcriptLang : targetLang,
               transcribe_mode: effectiveTranscribeMode,
               translate_mode: effectiveTranslateMode,
+              context_notes: contextNotes.trim() || null,
             })
           }
         >

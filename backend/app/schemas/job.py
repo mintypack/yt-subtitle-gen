@@ -12,7 +12,7 @@ from app.schemas.video import VideoMetadata
 TranscribeMode = Literal["whisper", "existing"]
 TranslateMode = Literal["llm", "existing", "none"]
 JobStatus = Literal["queued", "running", "done", "failed", "canceled"]
-JobStep = Literal["fetch", "isolate", "transcribe", "align", "verify", "translate", "review", "build"]
+JobStep = Literal["fetch", "isolate", "transcribe", "align", "translate", "build"]
 
 
 class JobCreate(BaseModel):
@@ -22,6 +22,8 @@ class JobCreate(BaseModel):
     target_lang: str
     transcribe_mode: TranscribeMode = "whisper"
     translate_mode: TranslateMode = "llm"
+    # Names, terms or background that help the translation.
+    context_notes: str | None = None
 
 
 class Progress(BaseModel):
@@ -57,6 +59,12 @@ class CueEdit(BaseModel):
     text: str
 
 
+class RegenerateIn(BaseModel):
+    """Optional changes applied before a job runs again."""
+
+    context_notes: str | None = None
+
+
 class JobOut(BaseModel):
     id: str
     video: VideoMetadata
@@ -70,6 +78,7 @@ class JobOut(BaseModel):
     progress: Progress
     error: JobError | None = None
     created_at: datetime
+    context_notes: str | None = None
     tracks: list[TrackOut] = Field(default_factory=list)
     cues: list[CueOut] = Field(default_factory=list)
 
@@ -111,6 +120,7 @@ def video_of(job) -> VideoMetadata:
         duration_ms=job.duration_ms,
         thumbnail=job.thumbnail,
         detected_source_lang=job.detected_source_lang,
+        description=job.description,
     )
 
 
@@ -147,6 +157,7 @@ def to_job_out(job) -> JobOut:
         progress=Progress(done=job.progress_done, total=job.progress_total, eta_ms=job.eta_ms),
         error=error_of(job),
         created_at=job.created_at,
+        context_notes=job.context_notes,
         tracks=tracks_of(job),
         cues=[
             CueOut(index=c.index, start_ms=c.start_ms, end_ms=c.end_ms, text=c.text or {})

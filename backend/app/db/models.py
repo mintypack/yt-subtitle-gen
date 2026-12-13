@@ -53,6 +53,13 @@ class Job(Base):
     error_step: Mapped[str | None] = mapped_column(String, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+    # Context for translation: the video description and the user's own notes.
+    description: Mapped[str | None] = mapped_column(String, nullable=True)
+    context_notes: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The last transcript and the inputs that produced it, so a rerun that only
+    # changes translation can skip transcription.
+    # Deferred: history lists load many jobs and never need it.
+    transcript: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
 
     tracks: Mapped[list["Track"]] = relationship(
         back_populates="job", cascade="all, delete-orphan", order_by="Track.pk"

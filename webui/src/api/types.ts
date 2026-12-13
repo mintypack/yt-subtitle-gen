@@ -10,9 +10,7 @@ export type JobStep =
   | 'isolate'
   | 'transcribe'
   | 'align'
-  | 'verify'
   | 'translate'
-  | 'review'
   | 'build'
 export type OutputFormat = 'srt' | 'vtt' | 'txt'
 
@@ -45,6 +43,7 @@ export interface VideoMetadata {
   duration_ms: number | null
   thumbnail: string | null
   detected_source_lang: string | null
+  description: string | null
   audio_streams: AudioStream[]
   caption_tracks: CaptionTrack[]
   cached_job: CachedJob | null
@@ -57,6 +56,7 @@ export interface JobCreate {
   target_lang: string
   transcribe_mode: TranscribeMode
   translate_mode: TranslateMode
+  context_notes?: string | null
 }
 
 export interface Progress {
@@ -76,7 +76,8 @@ export interface Track {
   id: string
   label: string
   lang: string
-  kind: 'generated' | 'existing'
+  /** original: the Whisper text before the model's corrections. */
+  kind: 'generated' | 'existing' | 'original'
   source: string
 }
 
@@ -101,6 +102,7 @@ export interface Job {
   progress: Progress
   error: JobError | null
   created_at: string
+  context_notes: string | null
   tracks: Track[]
   cues: Cue[]
 }
@@ -148,16 +150,18 @@ export interface TranscriptionSettings {
   word_alignment: boolean
   diarize: boolean
   isolate_vocals: boolean
-  verify_with_api: boolean
-  verify_model: string
 }
+
+export type ReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high'
 
 export interface TranslationSettings {
   model: string
+  fix_misheard: boolean
+  set_temperature: boolean
   temperature: number
-  batch_size: number
-  review_pass: boolean
-  review_model: string
+  reasoning_effort: ReasoningEffort
+  custom_instructions_on: boolean
+  custom_instructions: string
 }
 
 export interface DefaultsSettings {
@@ -191,6 +195,12 @@ export interface ConnectionTestResult {
 export interface ModelInfo {
   id: string
   name: string | null
+  /** Reasoning efforts the model accepts; null when the provider does not say. */
+  efforts: string[] | null
+  effort_required: boolean
+  default_effort: string | null
+  max_output: number | null
+  context_length: number | null
 }
 
 export interface Language {

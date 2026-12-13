@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
-import type { Settings, SettingsInput } from '@/api/types'
+import type { ReasoningEffort, Settings, SettingsInput } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -18,11 +18,26 @@ import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { useLanguages, useModels, useSaveSettings, useTestConnection } from '@/hooks/useSettings'
+import {
+  useBuiltinInstructions,
+  useLanguages,
+  useModels,
+  useSaveSettings,
+  useTestConnection,
+} from '@/hooks/useSettings'
+import { effortForModel, effortOptions } from '@/lib/effort'
 
 const WHISPER_MODELS = ['tiny', 'base', 'small', 'medium', 'large-v2', 'large-v3', 'large-v3-turbo']
 const COMPUTE_TYPES = ['float16', 'int8_float16', 'int8', 'float32']
+const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  default: 'Model default',
+  none: 'None',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+}
 
 /** The api key is write-only, so the draft tracks it separately from the loaded doc. */
 function toDraft(settings: Settings): SettingsInput {
@@ -42,6 +57,8 @@ export function SettingsForm({ settings }: { settings: Settings }) {
   const test = useTestConnection()
   const { data: models } = useModels()
   const { data: languages } = useLanguages()
+  const { data: builtin } = useBuiltinInstructions()
+  const efforts = effortOptions(models?.find((model) => model.id === draft.translation.model))
 
   const modelOptions = models ?? []
   const patch = <K extends keyof SettingsInput>(section: K, values: Partial<SettingsInput[K]>) =>
@@ -255,31 +272,6 @@ export function SettingsForm({ settings }: { settings: Settings }) {
               />
             </Field>
 
-            <Separator />
-
-            <Field orientation="horizontal">
-              <FieldLabel htmlFor="verify">Proofread the transcript with an LLM</FieldLabel>
-              <Switch
-                id="verify"
-                checked={draft.transcription.verify_with_api}
-                onCheckedChange={(checked) => patch('transcription', { verify_with_api: checked })}
-              />
-            </Field>
-            <FieldDescription>
-              A chat model re-reads the transcript in its own language for misheard words,
-              spelling, and punctuation. Disagreements show up in the results diff.
-            </FieldDescription>
-
-            {draft.transcription.verify_with_api ? (
-              <Field>
-                <FieldLabel htmlFor="verify-model">Verification model</FieldLabel>
-                {modelSelect(
-                  draft.transcription.verify_model,
-                  (value) => patch('transcription', { verify_model: value }),
-                  'verify-model',
-                )}
-              </Field>
-            ) : null}
           </FieldGroup>
         </CardContent>
       </Card>
@@ -295,66 +287,137 @@ export function SettingsForm({ settings }: { settings: Settings }) {
               <FieldLabel htmlFor="translation-model">Translation model</FieldLabel>
               {modelSelect(
                 draft.translation.model,
-                (value) => patch('translation', { model: value }),
+                (value) =>
+                  patch('translation', {
+                    model: value,
+                    reasoning_effort: effortForModel(
+                      draft.translation.reasoning_effort,
+                      models?.find((model) => model.id === value),
+                    ),
+                  }),
                 'translation-model',
               )}
             </Field>
 
-            <Field>
-              <FieldLabel htmlFor="temperature">
-                Temperature: {draft.translation.temperature.toFixed(1)}
-              </FieldLabel>
-              <Slider
-                id="temperature"
-                min={0}
-                max={1}
-                step={0.1}
-                value={[draft.translation.temperature]}
-                onValueChange={([value]) => patch('translation', { temperature: value })}
-                className="max-w-sm"
+            <Separator />
+
+            <Field orientation="horizontal">
+              <FieldLabel htmlFor="fix-misheard">Fix misheard words in the transcript</FieldLabel>
+              <Switch
+                id="fix-misheard"
+                checked={draft.translation.fix_misheard}
+                onCheckedChange={(checked) => patch('translation', { fix_misheard: checked })}
               />
-              <FieldDescription>Lower is more literal and consistent.</FieldDescription>
             </Field>
+            <FieldDescription>
+              While translating, the model may also correct words Whisper misheard. Small fixes
+              only; the original Whisper text is kept as its own track. Applies to Whisper
+              transcripts translated by the LLM.
+            </FieldDescription>
+
+            <Separator />
+
+            <Field orientation="horizontal">
+              <FieldLabel htmlFor="set-temperature">Set temperature manually</FieldLabel>
+              <Switch
+                id="set-temperature"
+                checked={draft.translation.set_temperature}
+                onCheckedChange={(checked) => patch('translation', { set_temperature: checked })}
+              />
+            </Field>
+            {draft.translation.set_temperature ? (
+              <Field>
+                <FieldLabel htmlFor="temperature">
+                  Temperature: {draft.translation.temperature.toFixed(1)}
+                </FieldLabel>
+                <Slider
+                  id="temperature"
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  value={[draft.translation.temperature]}
+                  onValueChange={([value]) => patch('translation', { temperature: value })}
+                  className="max-w-sm"
+                />
+                <FieldDescription>Lower is more literal and consistent.</FieldDescription>
+              </Field>
+            ) : (
+              <FieldDescription>Off uses the model's own default. Some reasoning models ignore temperature.</FieldDescription>
+            )}
 
             <Field>
-              <FieldLabel htmlFor="batch-size">Cues per request</FieldLabel>
-              <Input
-                id="batch-size"
-                type="number"
-                min={1}
-                max={200}
-                value={draft.translation.batch_size}
-                onChange={(event) =>
-                  patch('translation', { batch_size: Number(event.target.value) })
+              <FieldLabel htmlFor="reasoning-effort">Reasoning effort</FieldLabel>
+              <Select
+                value={draft.translation.reasoning_effort}
+                onValueChange={(value) =>
+                  patch('translation', { reasoning_effort: value as ReasoningEffort })
                 }
-                className="max-w-32"
-              />
+              >
+                <SelectTrigger id="reasoning-effort" className="max-w-56">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {efforts.map((effort) => (
+                      <SelectItem key={effort} value={effort}>
+                        {EFFORT_LABELS[effort]}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
               <FieldDescription>
-                Larger batches are faster but give the model more to lose track of.
+                Only the levels this model supports are listed. Higher effort is slower and costs
+                more.
               </FieldDescription>
             </Field>
 
             <Separator />
 
             <Field orientation="horizontal">
-              <FieldLabel htmlFor="review">Second LLM reviews the translation</FieldLabel>
+              <FieldLabel htmlFor="custom-instructions-on">Custom translation instructions</FieldLabel>
               <Switch
-                id="review"
-                checked={draft.translation.review_pass}
-                onCheckedChange={(checked) => patch('translation', { review_pass: checked })}
+                id="custom-instructions-on"
+                checked={draft.translation.custom_instructions_on}
+                onCheckedChange={(checked) =>
+                  patch('translation', {
+                    custom_instructions_on: checked,
+                    custom_instructions:
+                      checked && !draft.translation.custom_instructions.trim()
+                        ? (builtin ?? '')
+                        : draft.translation.custom_instructions,
+                  })
+                }
               />
             </Field>
-
-            {draft.translation.review_pass ? (
+            {draft.translation.custom_instructions_on ? (
               <Field>
-                <FieldLabel htmlFor="review-model">Review model</FieldLabel>
-                {modelSelect(
-                  draft.translation.review_model,
-                  (value) => patch('translation', { review_model: value }),
-                  'review-model',
-                )}
+                <Textarea
+                  id="custom-instructions"
+                  aria-label="Custom translation instructions"
+                  rows={6}
+                  value={draft.translation.custom_instructions}
+                  onChange={(event) =>
+                    patch('translation', { custom_instructions: event.target.value })
+                  }
+                />
+                <FieldDescription>
+                  Style only. The languages, line rules and answer format are always added by the
+                  app.
+                </FieldDescription>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-fit self-start"
+                  disabled={!builtin}
+                  onClick={() => patch('translation', { custom_instructions: builtin ?? '' })}
+                >
+                  Reset to built-in
+                </Button>
               </Field>
-            ) : null}
+            ) : (
+              <FieldDescription>Off uses the built-in instructions.</FieldDescription>
+            )}
           </FieldGroup>
         </CardContent>
       </Card>

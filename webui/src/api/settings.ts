@@ -20,3 +20,7 @@ export function listModels() {
 export function listLanguages() {
   return api.get<Language[]>('/languages')
 }
+
+export function getBuiltinInstructions() {
+  return api.get<{ builtin: string }>('/translation/instructions')
+}

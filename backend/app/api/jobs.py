@@ -18,6 +18,7 @@ from app.schemas.job import (
     JobCreate,
     JobOut,
     JobPage,
+    RegenerateIn,
     to_job_out,
     to_job_summary,
 )
@@ -86,11 +87,20 @@ def cancel_job(job_id: str, db: Session = Depends(get_db)) -> JobOut:
 
 
 @router.post("/{job_id}/regenerate", response_model=JobOut)
-def regenerate_job(job_id: str, db: Session = Depends(get_db)) -> JobOut:
-    """Run the job again. The previous result is replaced when it finishes."""
+def regenerate_job(
+    job_id: str, body: RegenerateIn | None = None, db: Session = Depends(get_db)
+) -> JobOut:
+    """Run the job again. The previous result is replaced when it finishes.
+
+    A body may change the context notes first; leaving the key out keeps them,
+    and null clears them.
+    """
     job = _require(db, job_id)
     if job.status in ("queued", "running"):
         raise ApiError(409, "already_running", "This job has not finished yet.")
+
+    if body is not None and "context_notes" in body.model_fields_set:
+        job.context_notes = body.context_notes
 
     crud.clear_error(db, job)
     crud.set_progress(db, job, 0, 0)

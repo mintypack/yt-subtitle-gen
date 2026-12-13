@@ -5,6 +5,8 @@ OpenRouter and Ollama both speak the OpenAI chat completions shape, so one
 client covers them. The only difference is whether an API key is sent.
 """
 
+from dataclasses import dataclass
+
 import httpx
 
 from app.schemas.settings import ConnectionTestResult, ModelInfo, SettingsIn
@@ -16,7 +18,27 @@ APP_TITLE = "yt-subtitle-gen"
 
 
 class LLMError(Exception):
-    """The provider could not be reached or refused the request."""
+    """The provider could not be reached or refused the request.
+
+    retryable says whether the same request may succeed later: true for network
+    failures, timeouts, rate limits and server errors, false when the provider
+    rejected the request itself. retry_after is the wait in seconds the
+    provider asked for, when it said.
+    """
+
+    def __init__(
+        self, message: str, retryable: bool = False, retry_after: float | None = None
+    ) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+        self.retry_after = retry_after
+
+
+@dataclass
+class ChatReply:
+    text: str
+    # "stop" when the model finished, "length" when the output limit cut it off.
+    finish_reason: str | None
 
 
 class LLMClient:
@@ -27,7 +49,7 @@ class LLMClient:
         provider: str = "openrouter",
         base_url: str = "https://openrouter.ai/api/v1",
         api_key: str | None = None,
-        timeout: float = 120.0,
+        timeout: float = 600.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.provider = provider
@@ -48,32 +70,59 @@ class LLMClient:
 
     def _open(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            timeout=self.timeout, headers=self._headers(), transport=self._transport
+            # Long replies may take minutes; an unreachable host should not.
+            timeout=httpx.Timeout(self.timeout, connect=10.0), headers=self._headers(), transport=self._transport
         )
 
     async def chat(
-        self, model: str, messages: list[dict], temperature: float = 0.3
-    ) -> str:
-        """Send a chat completion and return the assistant's text.
+        self,
+        model: str,
+        messages: list[dict],
+        *,
+        temperature: float | None = None,
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+    ) -> ChatReply:
+        """Send a chat completion and return the assistant's reply.
+
+        Options left as None are not sent, so the provider's defaults apply.
 
         Args:
             model: Provider model id, e.g. "anthropic/claude-sonnet-4".
             messages: OpenAI style role/content dicts.
             temperature: Sampling temperature.
-
-        Returns:
-            The content of the first choice.
+            reasoning_effort: OpenRouter reasoning effort, e.g. "low". Only sent
+                to OpenRouter, which is then told to route only to providers
+                that support it, so an unsupported effort fails instead of
+                being ignored.
+            max_tokens: Output limit, reasoning tokens included.
 
         Raises:
             LLMError: The request failed or the reply carried no choices.
         """
-        body = {"model": model, "messages": messages, "temperature": temperature}
-        data = await self._post("/chat/completions", body)
+        body: dict = {"model": model, "messages": messages}
+        if temperature is not None:
+            body["temperature"] = temperature
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        if reasoning_effort is not None and self.provider == "openrouter":
+            body["reasoning"] = {"effort": reasoning_effort}
+            body["provider"] = {"require_parameters": True}
 
+        data = await self._post("/chat/completions", body)
+        # A failure after the headers were sent arrives as a 200 with an error.
+        if isinstance(data.get("error"), dict):
+            raise _body_error(data["error"])
         choices = data.get("choices") or []
         if not choices:
-            raise LLMError("The provider returned no choices.")
-        return choices[0].get("message", {}).get("content") or ""
+            raise LLMError("The provider returned no choices.", retryable=True)
+        choice = choices[0]
+        if choice.get("finish_reason") == "error":
+            raise _body_error(choice.get("error") or {})
+        return ChatReply(
+            text=choice.get("message", {}).get("content") or "",
+            finish_reason=choice.get("finish_reason"),
+        )
 
     async def list_models(self) -> list[ModelInfo]:
         """List the models the provider offers.
@@ -83,7 +132,15 @@ class LLMClient:
         """
         data = await self._get("/models")
         return [
-            ModelInfo(id=item["id"], name=item.get("name"))
+            ModelInfo(
+                id=item["id"],
+                name=item.get("name"),
+                efforts=(item.get("reasoning") or {}).get("supported_efforts"),
+                effort_required=bool((item.get("reasoning") or {}).get("mandatory")),
+                default_effort=(item.get("reasoning") or {}).get("default_effort"),
+                max_output=(item.get("top_provider") or {}).get("max_completion_tokens"),
+                context_length=item.get("context_length"),
+            )
             for item in data.get("data") or []
             if item.get("id")
         ]
@@ -101,7 +158,7 @@ class LLMClient:
             try:
                 response = await http.get(f"{self.base_url}{path}")
             except httpx.HTTPError as exc:
-                raise LLMError(f"Could not reach {self.base_url}: {exc}") from exc
+                raise LLMError(f"Could not reach {self.base_url}: {exc}", retryable=True) from exc
         return _payload(response)
 
     async def _post(self, path: str, body: dict) -> dict:
@@ -109,18 +166,42 @@ class LLMClient:
             try:
                 response = await http.post(f"{self.base_url}{path}", json=body)
             except httpx.HTTPError as exc:
-                raise LLMError(f"Could not reach {self.base_url}: {exc}") from exc
+                raise LLMError(f"Could not reach {self.base_url}: {exc}", retryable=True) from exc
         return _payload(response)
+
+
+def _retryable_status(status: int) -> bool:
+    return status in (408, 429) or status >= 500
+
+
+def _body_error(error: dict) -> LLMError:
+    """Turn an error object found inside a response body into an LLMError."""
+    code = error.get("code")
+    status = code if isinstance(code, int) else 500
+    message = error.get("message") or "The provider reported an error."
+    return LLMError(f"{status}: {message}", retryable=_retryable_status(status))
 
 
 def _payload(response: httpx.Response) -> dict:
     """Return the decoded body, raising LLMError for error responses."""
     if response.status_code >= 400:
-        raise LLMError(_error_message(response))
+        raise LLMError(
+            _error_message(response),
+            retryable=_retryable_status(response.status_code),
+            retry_after=_retry_after(response),
+        )
     try:
         return response.json()
     except ValueError as exc:
         raise LLMError("The provider returned a body that is not JSON.") from exc
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    """The Retry-After header in seconds; None when absent or given as a date."""
+    try:
+        return float(response.headers["Retry-After"])
+    except (KeyError, ValueError):
+        return None
 
 
 def _error_message(response: httpx.Response) -> str:

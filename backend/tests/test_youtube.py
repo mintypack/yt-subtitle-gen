@@ -208,6 +208,7 @@ def test_inspect_builds_metadata_from_the_extractor(monkeypatch):
             "duration": 213,
             "thumbnail": "https://img/x.jpg",
             "language": "en",
+            "description": "The official video.",
             "formats": [fmt()],
             "subtitles": {"en": [caption()]},
             "automatic_captions": {},
@@ -215,6 +216,8 @@ def test_inspect_builds_metadata_from_the_extractor(monkeypatch):
     )
 
     meta = youtube.inspect("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    assert meta.description == "The official video."
 
     assert meta.video_id == "dQw4w9WgXcQ"
     assert meta.duration_ms == 213_000

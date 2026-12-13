@@ -37,6 +37,7 @@ class VideoMetadata(BaseModel):
     duration_ms: int | None = None
     thumbnail: str | None = None
     detected_source_lang: str | None = None
+    description: str | None = None
     audio_streams: list[AudioStream] = Field(default_factory=list)
     caption_tracks: list[CaptionTrack] = Field(default_factory=list)
     # null when the video has not been processed before

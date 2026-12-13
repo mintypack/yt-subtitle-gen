@@ -427,7 +427,10 @@ def test_models_lists_what_the_provider_offers(client, monkeypatch):
 
     monkeypatch.setattr(meta.LLMClient, "list_models", models)
 
-    assert client.get("/api/models").json() == [{"id": "a/b", "name": "A B"}]
+    assert client.get("/api/models").json() == [{
+        "id": "a/b", "name": "A B", "efforts": None, "effort_required": False,
+        "default_effort": None, "max_output": None, "context_length": None,
+    }]
 
 
 def test_models_reports_a_provider_failure(client, monkeypatch):
@@ -541,3 +544,69 @@ def test_job_summary_rejects_a_status_that_is_not_declared(db, video):
 
     with pytest.raises(ValidationError):
         to_job_summary(job)
+
+
+def test_settings_saved_before_the_rework_still_load(client, db):
+    from app.db.models import AppSettings
+
+    db.add(AppSettings(id=1, data={
+        "transcription": {"verify_with_api": True, "verify_model": "a/b"},
+        "translation": {"model": "x/y", "batch_size": 40, "review_pass": True, "review_model": "c/d"},
+    }))
+    db.commit()
+
+    body = client.get("/api/settings").json()
+
+    assert body["translation"]["model"] == "x/y"
+    assert body["translation"]["fix_misheard"] is False
+    assert body["translation"]["reasoning_effort"] == "default"
+    assert "batch_size" not in body["translation"]
+    assert "verify_with_api" not in body["transcription"]
+
+
+def test_custom_instructions_cannot_be_turned_on_empty(client):
+    response = client.put("/api/settings", json={
+        "translation": {"custom_instructions_on": True, "custom_instructions": "   "},
+    })
+
+    assert response.status_code == 422
+
+
+def test_the_built_in_translation_instructions_are_served(client):
+    from app.services.translation import BUILTIN_INSTRUCTIONS
+
+    assert client.get("/api/translation/instructions").json() == {"builtin": BUILTIN_INSTRUCTIONS}
+
+
+def test_create_job_stores_context_notes(client, stub_inspect):
+    body = client.post("/api/jobs", json={
+        "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "target_lang": "es",
+        "context_notes": "Names: Furina.",
+    }).json()
+    assert body["context_notes"] == "Names: Furina."
+
+
+def test_regenerate_can_change_the_notes(client, db, video):
+    job = finished_job(db, video)
+    response = client.post(f"/api/jobs/{job.id}/regenerate", json={"context_notes": "New notes"})
+    assert response.json()["context_notes"] == "New notes"
+
+
+def test_regenerate_without_a_body_keeps_the_notes(client, db, video):
+    job = finished_job(db, video)
+    job.context_notes = "Keep me"
+    db.commit()
+    assert client.post(f"/api/jobs/{job.id}/regenerate").json()["context_notes"] == "Keep me"
+
+
+def test_regenerate_with_null_notes_clears_them(client, db, video):
+    job = finished_job(db, video)
+    job.context_notes = "Old"
+    db.commit()
+    response = client.post(f"/api/jobs/{job.id}/regenerate", json={"context_notes": None})
+    assert response.json()["context_notes"] is None
+
+
+def test_a_job_shows_the_video_description(client, db, video):
+    job = make_job(db, video.model_copy(update={"description": "About it."}))
+    assert client.get(f"/api/jobs/{job.id}").json()["video"]["description"] == "About it."

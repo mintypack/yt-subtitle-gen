@@ -39,6 +39,8 @@ def create_job(db: Session, video: VideoMetadata, params: JobCreate) -> Job:
         duration_ms=video.duration_ms,
         thumbnail=video.thumbnail,
         detected_source_lang=video.detected_source_lang,
+        description=video.description,
+        context_notes=params.context_notes,
         audio_stream_id=params.audio_stream_id,
         source_lang=params.source_lang,
         target_lang=params.target_lang,
@@ -209,6 +211,20 @@ def edit_cue(db: Session, job_id: str, index: int, track: str, text: str) -> Cue
         return None
     # Reassign instead of mutating so SQLAlchemy notices the JSON change.
     cue.text = {**(cue.text or {}), track: text}
+
+    # A hand-fixed Whisper line also fixes the cached transcript, so a rerun
+    # that only translates again works from the corrected text.
+    job = db.get(Job, job_id)
+    cached = job.transcript if job is not None else None
+    is_source = track.startswith("wh-") and not track.startswith("wh-raw-")
+    if is_source and cached and 0 < index <= len(cached["segments"]):
+        segments = [list(s) for s in cached["segments"]]
+        line = segments[index - 1]
+        # A failed or canceled rerun can cache a newer transcript while the old
+        # cues stay on screen; only write through when this line is the cue's own.
+        if int(line[0] * 1000) == cue.start_ms and int(line[1] * 1000) == cue.end_ms:
+            line[2] = text
+            job.transcript = {**cached, "segments": segments}
     db.commit()
     return cue
 

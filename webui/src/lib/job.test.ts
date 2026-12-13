@@ -25,7 +25,7 @@ describe('hasResult', () => {
 describe('rerunNotice', () => {
   it('explains which result is shown after a canceled or failed re-run', () => {
     expect(rerunNotice(job('canceled', 3))).toBe('Regeneration canceled. Showing the previous result.')
-    expect(rerunNotice(job('failed', 3))).toBe('Regeneration failed. Showing the previous result.')
+    expect(rerunNotice(job('failed', 3))).toBe('This run failed. Showing the last saved result.')
   })
 
   it('is null when there is nothing to explain', () => {

@@ -12,7 +12,8 @@ export function hasResult(job: ResultState): boolean {
 export function rerunNotice(job: ResultState): string | null {
   if (job.cues.length === 0) return null
   if (job.status === 'canceled') return 'Regeneration canceled. Showing the previous result.'
-  if (job.status === 'failed') return 'Regeneration failed. Showing the previous result.'
+  // Also covers a first run whose translation failed but whose transcript was kept.
+  if (job.status === 'failed') return 'This run failed. Showing the last saved result.'
   return null
 }
 

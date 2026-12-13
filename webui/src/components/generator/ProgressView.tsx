@@ -8,16 +8,7 @@ import { languageName } from '@/lib/lang'
 import { formatEta } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
-const ORDER: JobStep[] = [
-  'fetch',
-  'isolate',
-  'transcribe',
-  'align',
-  'verify',
-  'translate',
-  'review',
-  'build',
-]
+const ORDER: JobStep[] = ['fetch', 'isolate', 'transcribe', 'align', 'translate', 'build']
 
 function label(step: JobStep, job: Job): string {
   switch (step) {
@@ -33,14 +24,10 @@ function label(step: JobStep, job: Job): string {
         : 'Loading the published caption'
     case 'align':
       return 'Aligning word timings'
-    case 'verify':
-      return 'Verifying the transcript'
     case 'translate':
       return job.translate_mode === 'llm'
         ? `Translating to ${languageName(job.target_lang)}`
         : 'Loading the published translation'
-    case 'review':
-      return 'Reviewing the translation'
     case 'build':
       return 'Building subtitle files'
   }
@@ -55,9 +42,7 @@ export function ProgressView({ job }: { job: Job }) {
     planned.add('transcribe')
     if (settings?.transcription.isolate_vocals) planned.add('isolate')
     if (settings?.transcription.word_alignment !== false) planned.add('align')
-    if (settings?.transcription.verify_with_api) planned.add('verify')
   }
-  if (job.translate_mode === 'llm' && settings?.translation.review_pass) planned.add('review')
   // A step the backend actually reached always shows, even if the plan missed it.
   if (job.step) planned.add(job.step)
 

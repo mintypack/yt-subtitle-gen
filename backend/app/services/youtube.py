@@ -98,6 +98,7 @@ def inspect(url: str) -> VideoMetadata:
         duration_ms=_seconds_to_ms(info.get("duration")),
         thumbnail=info.get("thumbnail"),
         detected_source_lang=info.get("language"),
+        description=info.get("description") or None,
         audio_streams=_parse_audio_streams(info),
         caption_tracks=_parse_caption_tracks(info),
         cached_job=None,

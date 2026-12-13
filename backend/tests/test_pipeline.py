@@ -9,6 +9,7 @@ from app.events import bus
 from app.schemas.job import JobCreate
 from app.services.llm import LLMError
 from app.services.subtitles import Segment
+from app.services.translation import Translation
 from app.services.youtube import DownloadFailedError, InvalidURLError, VideoUnavailableError
 from app.worker import pipeline
 from app.worker.queue import job_queue
@@ -81,7 +82,7 @@ def test_classify_keeps_the_exception_message():
 @pytest.fixture
 def fake_services(monkeypatch):
     """Swap the GPU and network services for predictable stand-ins."""
-    calls = {"transcribe": [], "translate": [], "review": [], "proofread": []}
+    calls = {"transcribe": [], "translate": []}
 
     monkeypatch.setattr(
         pipeline.youtube, "download_audio", lambda url, dest, stream_id=None: Path("/tmp/a.m4a")
@@ -93,21 +94,16 @@ def fake_services(monkeypatch):
 
     monkeypatch.setattr(pipeline.transcription, "transcribe", transcribe)
 
-    async def translate(client, model, texts, **kw):
-        calls["translate"].append((model, list(texts)))
-        return [t.upper() for t in texts]
+    async def translate(client, segments, source_lang, target_lang, context, options, **kw):
+        calls["translate"].append({"context": context, "options": options, "kw": kw})
+        texts = [s.text for s in segments]
+        return Translation(texts=[t.upper() for t in texts], sources=texts)
 
-    async def review(client, model, sources, drafts, **kw):
-        calls["review"].append((model, list(drafts)))
-        return [d + "!" for d in drafts]
-
-    async def proofread(client, model, texts, language, **kw):
-        calls["proofread"].append((model, list(texts)))
-        return [t.replace("helo", "hello") for t in texts]
+    async def list_models(self):
+        return []
 
     monkeypatch.setattr(pipeline.translation, "translate", translate)
-    monkeypatch.setattr(pipeline.translation, "review", review)
-    monkeypatch.setattr(pipeline.translation, "proofread", proofread)
+    monkeypatch.setattr(pipeline.llm.LLMClient, "list_models", list_models)
     return calls
 
 
@@ -256,40 +252,6 @@ def test_run_job_never_reaches_the_translate_step_when_translation_is_skipped(
     assert "translate" not in [e.get("step") for e in events]
 
 
-def test_run_job_skips_the_review_pass_when_translation_is_skipped(db, video, fake_services):
-    from app.schemas.settings import SettingsIn, TranslationSettings
-
-    crud.save_settings(db, SettingsIn(translation=TranslationSettings(review_pass=True)))
-    job = make_job(db, video, translate_mode="none")
-
-    run(pipeline.run_job(job.id))
-
-    assert fake_services["review"] == []
-
-
-def test_run_job_runs_the_review_pass_when_enabled(db, video, fake_services):
-    from app.schemas.settings import SettingsIn, TranslationSettings
-
-    crud.save_settings(db, SettingsIn(translation=TranslationSettings(review_pass=True)))
-    job = make_job(db, video)
-
-    run(pipeline.run_job(job.id))
-
-    assert fake_services["review"]
-    assert reload(db, job.id).cues[0].text["llm-es"] == "HELLO!"
-
-
-def test_run_job_runs_the_verify_pass_when_enabled(db, video, fake_services):
-    from app.schemas.settings import SettingsIn, TranscriptionSettings
-
-    crud.save_settings(db, SettingsIn(transcription=TranscriptionSettings(verify_with_api=True)))
-    job = make_job(db, video)
-
-    run(pipeline.run_job(job.id))
-
-    assert fake_services["proofread"]
-
-
 def test_run_job_records_a_failure_with_the_matching_code(db, video, monkeypatch):
     def unavailable(*a, **kw):
         raise VideoUnavailableError("Private video.")
@@ -330,3 +292,168 @@ def test_run_job_clears_the_error_from_a_previous_attempt(db, video, fake_servic
     done = reload(db, job.id)
     assert done.status == "done"
     assert done.error_code is None
+
+
+# Translation options from settings
+
+
+def translate_call(db, video, fake_services, settings=None, **job):
+    from app.schemas.settings import SettingsIn
+
+    crud.save_settings(db, settings or SettingsIn())
+    created = make_job(db, video, **job)
+    run(pipeline.run_job(created.id))
+    return fake_services["translate"][0]
+
+
+def test_default_settings_send_the_built_in_instructions_and_no_optional_parameters(
+    db, video, fake_services
+):
+    options = translate_call(db, video, fake_services)["options"]
+    assert options.instructions == pipeline.translation.BUILTIN_INSTRUCTIONS
+    assert options.temperature is None
+    assert options.reasoning_effort is None
+    assert options.fix_source is False
+
+
+def test_translation_settings_reach_the_options(db, video, fake_services):
+    from app.schemas.settings import SettingsIn, TranslationSettings
+
+    cfg = SettingsIn(translation=TranslationSettings(
+        set_temperature=True, temperature=0.6, reasoning_effort="low",
+        custom_instructions_on=True, custom_instructions="Casual tone.", fix_misheard=True,
+    ))
+    options = translate_call(db, video, fake_services, cfg)["options"]
+    assert (options.temperature, options.reasoning_effort) == (0.6, "low")
+    assert options.instructions == "Casual tone."
+    assert options.fix_source is True
+
+
+def test_fixing_misheard_words_never_applies_to_a_published_caption(
+    db, video, fake_services, monkeypatch
+):
+    from app.schemas.settings import SettingsIn, TranslationSettings
+    from app.schemas.video import CaptionTrack
+
+    monkeypatch.setattr(pipeline.youtube, "inspect", lambda url: video.model_copy(
+        update={"caption_tracks": [CaptionTrack(lang="en", kind="manual")]}))
+    monkeypatch.setattr(pipeline.youtube, "fetch_captions",
+                        lambda url, lang, kind: [seg(0, 1, "hello")])
+    cfg = SettingsIn(translation=TranslationSettings(fix_misheard=True))
+    options = translate_call(db, video, fake_services, cfg,
+                             transcribe_mode="existing", source_lang="en")["options"]
+    assert options.fix_source is False
+
+
+def test_the_video_title_reaches_the_translation_context(db, video, fake_services):
+    context = translate_call(db, video, fake_services)["context"]
+    assert context.title == video.title
+    assert context.channel == video.channel
+
+
+# Transcript cache, first-run failures and the original Whisper track
+
+
+def failing_translate(monkeypatch):
+    async def translate(*args, **kw):
+        raise pipeline.translation.TranslationError("The model left out lines 2.")
+
+    monkeypatch.setattr(pipeline.translation, "translate", translate)
+
+
+def test_a_rerun_with_the_same_transcription_settings_skips_whisper(db, video, fake_services):
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    run(pipeline.run_job(job.id))
+    assert len(fake_services["transcribe"]) == 1
+    assert len(fake_services["translate"]) == 2
+
+
+def test_changing_the_whisper_model_runs_whisper_again(db, video, fake_services):
+    from app.schemas.settings import SettingsIn, TranscriptionSettings
+
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    crud.save_settings(db, SettingsIn(transcription=TranscriptionSettings(model="medium")))
+    run(pipeline.run_job(job.id))
+    assert len(fake_services["transcribe"]) == 2
+
+
+def test_published_captions_are_fetched_again_on_every_run(db, video, fake_services, monkeypatch):
+    from app.schemas.video import CaptionTrack
+
+    fetched = []
+    monkeypatch.setattr(pipeline.youtube, "inspect", lambda url: video.model_copy(
+        update={"caption_tracks": [CaptionTrack(lang="en", kind="manual")]}))
+
+    def fetch(url, lang, kind):
+        fetched.append(lang)
+        return [seg(0, 1, "hello")]
+
+    monkeypatch.setattr(pipeline.youtube, "fetch_captions", fetch)
+    job = make_job(db, video, transcribe_mode="existing", source_lang="en")
+    run(pipeline.run_job(job.id))
+    run(pipeline.run_job(job.id))
+    assert fetched == ["en", "en"]
+
+
+def test_a_failed_first_translation_keeps_the_transcript_visible(db, video, fake_services, monkeypatch):
+    failing_translate(monkeypatch)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    done = reload(db, job.id)
+    assert done.status == "failed"
+    assert done.error_code == "translate"
+    assert "left out lines" in done.error_message
+    assert [t.track_id for t in done.tracks] == ["wh-en"]
+    assert [c.text["wh-en"] for c in done.cues] == ["hello", "there"]
+
+
+def test_a_failed_rerun_leaves_the_previous_result_untouched(db, video, fake_services, monkeypatch):
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    failing_translate(monkeypatch)
+    run(pipeline.run_job(job.id))
+
+    done = reload(db, job.id)
+    assert done.status == "failed"
+    assert [t.track_id for t in done.tracks] == ["wh-en", "llm-es"]
+    assert done.cues[0].text["llm-es"] == "HELLO"
+
+
+def test_accepted_corrections_keep_the_original_whisper_text_as_a_last_track(
+    db, video, fake_services, monkeypatch
+):
+    async def translate(client, segments, *args, **kw):
+        return Translation(texts=["HOLA", "AHI"], sources=["hello!", "there"])
+
+    monkeypatch.setattr(pipeline.translation, "translate", translate)
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+
+    done = reload(db, job.id)
+    assert [(t.track_id, t.kind) for t in done.tracks] == [
+        ("wh-en", "generated"), ("llm-es", "generated"), ("wh-raw-en", "original"),
+    ]
+    assert done.cues[0].text == {"wh-en": "hello!", "llm-es": "HOLA", "wh-raw-en": "hello"}
+
+
+def test_no_original_track_without_corrections(db, video, fake_services):
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    assert [t.track_id for t in reload(db, job.id).tracks] == ["wh-en", "llm-es"]
+
+
+def test_a_hand_fixed_source_line_feeds_the_next_translation(db, video, fake_services):
+    job = make_job(db, video)
+    run(pipeline.run_job(job.id))
+    crud.edit_cue(db, job.id, 1, "wh-en", "hullo")
+    run(pipeline.run_job(job.id))
+    assert reload(db, job.id).cues[0].text["llm-es"] == "HULLO"
+
+
+def test_context_notes_reach_the_translation(db, video, fake_services):
+    job = make_job(db, video, context_notes="Furina is a name.")
+    run(pipeline.run_job(job.id))
+    assert fake_services["translate"][0]["context"].notes == "Furina is a name."
